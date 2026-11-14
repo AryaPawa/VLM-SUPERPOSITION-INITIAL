@@ -54,6 +54,9 @@ def main():
                          "loaded like run_stage0.py (device_map=auto).")
     ap.add_argument("--out", default="runs_preflight/default")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--positions", default="original", choices=["original", "contiguous"],
+                    help="v3.3: contiguous re-numbers shortened sequences (required for llava-m3)")
+    ap.add_argument("--pad-square", action="store_true", help="v3.3: LLaVA-1.5 expand2square padding")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -75,7 +78,8 @@ def main():
     print("[1] loading model ...")
     t0 = time.time()
     h = VLMHandle.from_pretrained(args.model, model_id=args.model_id, dtype=args.dtype,
-                                  device=args.device, single_device=args.grad and not args.multi_gpu)
+                                  device=args.device, single_device=args.grad and not args.multi_gpu,
+                                  positions=args.positions, pad_square=args.pad_square)
     report["info"]["model"] = h.describe()
     report["info"]["load_seconds"] = time.time() - t0
     print("   ", h.describe())
@@ -156,11 +160,16 @@ def main():
 
     print("[5] mask_norm == drop_norm (positions preserved) ...")
     worst = 0.0
-    for i in range(min(3, len(images))):
-        inp = s0.inputs(i)
-        a = h.compressed_run(inp, "mask_norm", args.keep)["logits"]
-        b = h.compressed_run(inp, "drop_norm", args.keep)["logits"]
-        worst = max(worst, float((a - b).abs().max() / (a.abs().max() + 1e-9)))
+    pos_saved = h.positions
+    h.positions = "original"          # the identity only holds with ORIGINAL positions (v3.3)
+    try:
+        for i in range(min(3, len(images))):
+            inp = s0.inputs(i)
+            a = h.compressed_run(inp, "mask_norm", args.keep)["logits"]
+            b = h.compressed_run(inp, "drop_norm", args.keep)["logits"]
+            worst = max(worst, float((a - b).abs().max() / (a.abs().max() + 1e-9)))
+    finally:
+        h.positions = pos_saved
     tol = 1e-3 if h.dtype == torch.float32 else 3e-2
     check("mask_equals_drop", worst < tol, f"max relative |logit diff| = {worst:.2e} (tol {tol:g}, {h.dtype})")
 

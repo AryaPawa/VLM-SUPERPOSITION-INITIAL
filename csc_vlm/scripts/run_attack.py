@@ -202,6 +202,10 @@ def main():
     ap.add_argument("--dtype", default="float32", choices=["float32"],
                     help="float32 only: 16-bit rounds the small adversarial perturbations away")
     ap.add_argument("--multi-gpu", action="store_true")
+    ap.add_argument("--positions", default="original", choices=["original", "contiguous"],
+                    help="v3.3: contiguous re-numbers shortened sequences (required for llava-m3)")
+    ap.add_argument("--pad-square", action="store_true",
+                    help="v3.3: LLaVA-1.5 expand2square padding before the processor (use for llava AND llava-m3)")
     ap.add_argument("--time-limit-hours", type=float, default=0.0,
                     help="stop cleanly (and checkpoint) after this many hours; rerun to resume")
     ap.add_argument("--no-resume", action="store_true")
@@ -236,11 +240,13 @@ def main():
     s0cfg = Stage0Config(model=args.model, model_id=args.model_id, dataset=args.dataset,
                          read_layer_frac=args.read_layer_frac, query_layer=args.query_layer,
                          device=args.device, dtype=args.dtype, n_eval=max(args.n_images, 16),
-                         n_monitor=args.n_monitor, seed=args.seed)
+                         n_monitor=args.n_monitor, seed=args.seed, positions=args.positions,
+                         pad_square=args.pad_square)
     handle = VLMHandle.from_pretrained(args.model, model_id=args.model_id, dtype=args.dtype,
                                        device=args.device, single_device=not args.multi_gpu,
                                        read_layer_frac=args.read_layer_frac,
-                                       query_layer=args.query_layer)
+                                       query_layer=args.query_layer, positions=args.positions,
+                                       pad_square=args.pad_square)
     coll = Stage0VLM(s0cfg, images, labels, handle=handle)
     acc0 = coll.calibrate_polarity()
     print(f"[attack] keep=1 accuracy (16 imgs) = {acc0:.2f}; leaf={args.leaf} modes={modes} "

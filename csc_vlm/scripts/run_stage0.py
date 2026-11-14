@@ -157,6 +157,10 @@ def main():
     ap.add_argument("--no-readout-only", action="store_true")
     ap.add_argument("--bootstrap", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--positions", default="original", choices=["original", "contiguous"],
+                    help="v3.3: contiguous re-numbers shortened sequences (required for llava-m3)")
+    ap.add_argument("--pad-square", action="store_true",
+                    help="v3.3: LLaVA-1.5 expand2square padding before the processor")
     ap.add_argument("--self-check", action="store_true")
     args = ap.parse_args()
     keeps = [float(x) for x in args.keeps.split(",")] if args.keeps else list(DEFAULT_KEEPS)
@@ -182,7 +186,8 @@ def main():
         cfg = Stage0Config(model=args.model, model_id=args.model_id, dataset=args.dataset,
                            read_layer_frac=args.read_layer_frac, query_layer=args.query_layer,
                            device=args.device, dtype=args.dtype, load_4bit=args.load_4bit,
-                           n_eval=args.n_eval, n_monitor=args.n_monitor, seed=args.seed)
+                           n_eval=args.n_eval, n_monitor=args.n_monitor, seed=args.seed,
+                           positions=args.positions, pad_square=args.pad_square)
         coll = Stage0VLM(cfg, images, labels)
         acc0 = coll.calibrate_polarity()
         print(f"[stage0] keep=1 accuracy (16 imgs) = {acc0:.2f}; pos ids {coll.pos_ids} neg ids {coll.neg_ids}")

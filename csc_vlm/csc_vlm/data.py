@@ -18,6 +18,12 @@ Specs
                                      NON-saturating concept (cats_vs_dogs AUROC saturates).
   hf:<name>[:col=..,label=..,pos=..] HuggingFace image-classification dataset,
                                      auto-downloaded and cached. Binarised.
+  cocoml:<root>[:<category>]          multi-label COCO set built by
+                                     scripts/build_multilabel_dataset.py (images/ +
+                                     labels.json with all 80 category presences). As a
+                                     BINARY spec it returns presence of <category>
+                                     (default bottle), balanced; ``load_multilabel(root)``
+                                     returns the full label matrix for probe capacity.
 
 Default real dataset: hf:microsoft/cats_vs_dogs (a clean, benign binary concept:
 "is there a dog"). Swap in COCO/POPE person-presence folders for the safety-facing
@@ -26,14 +32,85 @@ no_person/ and person/ subfolders.
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import List, Tuple
 
 import numpy as np
 
-__all__ = ["load_images", "make_synthetic", "DEFAULT_DATASET"]
+__all__ = ["load_images", "make_synthetic", "load_multilabel", "load_cocoml", "parse_cocoml_spec",
+           "DEFAULT_DATASET"]
 
 DEFAULT_DATASET = "hf:microsoft/cats_vs_dogs"
+
+
+# --------------------------------------------------------------------------- #
+# multi-label COCO (pipeline v3.3: probe capacity)
+# --------------------------------------------------------------------------- #
+def parse_cocoml_spec(spec: str):
+    """'cocoml:<root>[:<category>]' -> (root, category). Windows drive letters are not
+    supported in the root (use a relative path)."""
+    parts = spec.split(":")
+    if len(parts) < 2 or not parts[1]:
+        raise ValueError("cocoml spec needs a root: cocoml:<root>[:<category>]")
+    root = parts[1]
+    cat = parts[2].replace("_", " ") if len(parts) > 2 and parts[2] else "bottle"
+    return root, cat
+
+
+def load_multilabel(root: str):
+    """Load a multi-label folder: (images: list[PIL], Y: [n, C] int {0,1}, categories:
+    list[str], files: list[str]). Images are decoded in the order of labels.json."""
+    from PIL import Image
+    meta_path = os.path.join(root, "labels.json")
+    if not os.path.exists(meta_path):
+        raise ValueError(f"multi-label dataset not found at '{root}'. Build it first:\n"
+                         f"  python scripts/build_multilabel_dataset.py --download --output {root}")
+    with open(meta_path) as f:
+        meta = json.load(f)
+    cats = list(meta["categories"])
+    images, rows, files = [], [], []
+    for rec in meta["images"]:
+        p = os.path.join(root, "images", rec["file"])
+        try:
+            im = Image.open(p).convert("RGB")
+        except Exception:
+            continue
+        images.append(im)
+        y = np.zeros(len(cats), int)
+        y[[int(c) for c in rec["labels"]]] = 1
+        rows.append(y)
+        files.append(rec["file"])
+    if not images:
+        raise ValueError(f"no decodable images under {root}/images")
+    return images, np.stack(rows), cats, files
+
+
+def load_cocoml(spec: str, per_class: int = 300, seed: int = 0):
+    """Balanced (on the behaviour category) selection of a multi-label folder. Returns
+    (images, y_binary, Y_all [n, C], categories, files) in ONE order, so the forward-only
+    contrast and the attacks (which call ``load_images`` with the same spec / seed) see
+    the same images in the same order."""
+    root, cat = parse_cocoml_spec(spec)
+    images, Y, cats, files = load_multilabel(root)
+    if cat not in cats:
+        raise ValueError(f"category {cat!r} not in {root}/labels.json; available: {cats}")
+    y = Y[:, cats.index(cat)]
+    rng = np.random.default_rng(seed)
+    sel = []
+    for c in (0, 1):
+        idx = np.where(y == c)[0]
+        if len(idx) == 0:
+            raise ValueError(f"cocoml: category {cat!r} has no images with label {c}")
+        sel.append(rng.choice(idx, size=min(per_class, len(idx)), replace=False))
+    sel = np.concatenate(sel)
+    rng.shuffle(sel)
+    return ([images[int(i)] for i in sel], y[sel], Y[sel], cats, [files[int(i)] for i in sel])
+
+
+def _load_cocoml_binary(spec: str, per_class: int, seed: int):
+    images, y, _, _, _ = load_cocoml(spec, per_class, seed)
+    return images, y
 
 
 def make_synthetic(n: int = 64, size: int = 448, seed: int = 0) -> Tuple[List, np.ndarray]:
@@ -112,6 +189,8 @@ def load_images(spec: str, per_class: int = 200, smoke: bool = False,
         return make_synthetic(n=24 if smoke else 64, seed=seed)
     if spec.startswith("folder:"):
         return _load_folder(spec[len("folder:"):])
+    if spec.startswith("cocoml:"):
+        return _load_cocoml_binary(spec, 24 if smoke else per_class, seed)
     if spec.startswith("coco:"):
         parts = spec.split(":")
         cat = parts[1]

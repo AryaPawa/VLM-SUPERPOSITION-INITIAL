@@ -69,6 +69,11 @@ BEHAVIOURS: Dict[str, BehaviourSpec] = {
 
 def behaviour_for(dataset_spec: str) -> BehaviourSpec:
     s = (dataset_spec or "").lower()
+    if s.startswith("cocoml:"):
+        from .data import parse_cocoml_spec
+        cat = parse_cocoml_spec(s)[1]
+        return BehaviourSpec(f"coco_{cat.replace(' ', '_')}",
+                             f"Is there a {cat} in this image? Answer yes or no.", ["yes"], ["no"])
     if s.startswith("coco:"):
         cat = s.split(":")[1].replace("_", " ")
         return BehaviourSpec(f"coco_{cat.replace(' ', '_')}",
@@ -257,6 +262,8 @@ class Stage0Config:
     n_eval: int = 256
     n_monitor: int = 144
     seed: int = 0
+    positions: str = "original"      # v3.3: "contiguous" re-numbers shortened sequences (M3)
+    pad_square: bool = False         # v3.3: LLaVA-1.5 expand2square padding before the processor
 
 
 def _split_indices(N: int, n_eval: int, n_mon: int, seed: int):
@@ -282,7 +289,7 @@ class Stage0VLM:
         self.h = handle if handle is not None else VLMHandle.from_pretrained(
             cfg.model, model_id=cfg.model_id, dtype=cfg.dtype, device=cfg.device,
             load_4bit=cfg.load_4bit, read_layer_frac=cfg.read_layer_frac,
-            query_layer=cfg.query_layer)
+            query_layer=cfg.query_layer, positions=cfg.positions, pad_square=cfg.pad_square)
         self.pos_ids = pos_ids if pos_ids is not None else self.h.answer_ids(self.behaviour.pos_words)
         self.neg_ids = neg_ids if neg_ids is not None else self.h.answer_ids(self.behaviour.neg_words)
         overlap = set(self.pos_ids) & set(self.neg_ids)
@@ -327,13 +334,20 @@ class Stage0VLM:
 
     # ---- one image ----
     def one(self, i: int, method: str, keep: float) -> Dict:
-        import torch
         inp = self.inputs(i)
         rl = self.h.read_layer
         mth = "none" if keep >= 1.0 else method
         sc = self.scores(i, inp) if (mth == "drop_query") else None
         o = self.h.compressed_run(inp, mth, keep, scores=sc, image_key=int(i),
                                   seed=self.cfg.seed, capture=(rl,))
+        return self._metrics_from_run(i, o)
+
+    def _metrics_from_run(self, i: int, o: Dict, keep_blk: bool = False) -> Dict:
+        """Standard Stage-0 per-image record from one ``VLMHandle.run`` output that captured
+        the read layer (shared with the v3.3 contrast collector). ``keep_blk`` adds the raw
+        read-layer carrier block under "_blk" (variable size; the caller must consume it)."""
+        import torch
+        rl = self.h.read_layer
         hs = o["hs"][rl].float()
         plan = o["plan"]
         if plan is None:                       # uncompressed
@@ -360,9 +374,12 @@ class Stage0VLM:
         if self.polarity_flipped:
             mg = -mg
         y = int(self.labels[int(i)])
-        return {"last": last, "span": blk.mean(0), "margin": mg, "correct": int((mg > 0) == (y == 1)),
-                "y": y, "n_carriers": n_car, "actual_keep": n_car / max(1, n_vis),
-                "seq_len": o["new_len"], "blk_pr": pr, "blk_pr_trim": pr_t}
+        rec = {"last": last, "span": blk.mean(0), "margin": mg, "correct": int((mg > 0) == (y == 1)),
+               "y": y, "n_carriers": n_car, "actual_keep": n_car / max(1, n_vis),
+               "seq_len": o["new_len"], "blk_pr": pr, "blk_pr_trim": pr_t}
+        if keep_blk:
+            rec["_blk"] = blk
+        return rec
 
     def collect(self, split: str, method: str, keep: float) -> Dict:
         idx = self.eval_idx if split == "eval" else self.mon_idx
@@ -379,19 +396,18 @@ class Stage0VLM:
                                        f"{type(e).__name__}: {e}") from e
                 print(f"[stage0][warn] image {int(i)} {method}@{keep}: {type(e).__name__}: {str(e)[:120]}")
                 recs.append(None); oks.append(False)
-        D = next(r["last"].shape[0] for r in recs if r is not None)
-        nan_vec = np.full(D, np.nan)
-        def col(k, default):
-            return np.array([r[k] if r is not None else default for r in recs])
-        pack = {"last": np.stack([r["last"] if r is not None else nan_vec for r in recs]),
-                "span": np.stack([r["span"] if r is not None else nan_vec for r in recs]),
-                "margin": col("margin", np.nan).astype(float), "correct": col("correct", 0),
-                "y": col("y", 0).astype(int), "n_carriers": col("n_carriers", np.nan).astype(float),
-                "actual_keep": col("actual_keep", np.nan).astype(float),
-                "seq_len": col("seq_len", np.nan).astype(float),
-                "blk_pr": col("blk_pr", np.nan).astype(float),
-                "blk_pr_trim": col("blk_pr_trim", np.nan).astype(float),
-                "ok": np.array(oks, bool), "ids": np.asarray(idx, int)}
+        proto = next(r for r in recs if r is not None)
+        pack = {}
+        for k, v in proto.items():
+            if isinstance(v, np.ndarray):                 # per-image vectors / matrices
+                nan_v = np.full(v.shape, np.nan)
+                pack[k] = np.stack([r[k] if r is not None else nan_v for r in recs])
+            elif k in ("correct", "y"):                    # integer columns (missing -> 0)
+                pack[k] = np.array([r[k] if r is not None else 0 for r in recs]).astype(int)
+            else:                                          # float columns (missing -> nan)
+                pack[k] = np.array([r[k] if r is not None else np.nan for r in recs]).astype(float)
+        pack["ok"] = np.array(oks, bool)
+        pack["ids"] = np.asarray(idx, int)
         return pack
 
     def calibrate_polarity(self, n: int = 16) -> float:

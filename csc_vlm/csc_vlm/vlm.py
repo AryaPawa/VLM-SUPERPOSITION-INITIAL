@@ -25,6 +25,18 @@ What changed from the p2 HFVLMBackend (and why)
   answer with a capitalised word.
 * There is NO silent fallback to "the first 576 positions". If the image token is
   not found in input_ids, we raise an error.
+
+Pipeline v3.3 (learned-vs-frozen compression contrast)
+------------------------------------------------------
+* ``positions="contiguous"`` re-numbers every shortened sequence 0..T'-1 (see
+  ``compression.update_lm_kwargs``). Default stays "original" so every earlier
+  result is reproduced bit for bit.
+* ``image_transform`` is applied to the PIL image before the processor (used for
+  LLaVA-1.5's ``expand2square`` padding, which the HF processor does not do).
+* ``model="llava-m3"`` loads the Matryoshka M3 fine-tune of LLaVA-1.5-7B
+  (``mucai/llava-v1.5-7b-m3``, original LLaVA checkpoint format) into the HF
+  ``LlavaForConditionalGeneration`` skeleton of ``llava-hf/llava-1.5-7b-hf`` with a
+  strictly verified key map (``csc_vlm.m3``).
 """
 from __future__ import annotations
 
@@ -35,12 +47,17 @@ from typing import Callable, Dict, List, Optional, Sequence
 import numpy as np
 import torch
 
-from .compression import Plan, Run, build_plan, materialize, update_lm_kwargs
+from .compression import POSITIONS, Plan, Run, build_plan, materialize, update_lm_kwargs
 
-__all__ = ["VLMHandle", "resolve_dtype", "DEFAULT_IDS"]
+__all__ = ["VLMHandle", "resolve_dtype", "DEFAULT_IDS", "M3_IDS"]
+
+# Matryoshka (M3) fine-tunes: original LLaVA checkpoint format, loaded through csc_vlm.m3
+M3_IDS = {"llava-m3": "mucai/llava-v1.5-7b-m3"}
+M3_BASE = {"llava-m3": "llava-hf/llava-1.5-7b-hf"}
 
 DEFAULT_IDS = {
     "llava": "llava-hf/llava-1.5-7b-hf", "llava-7b": "llava-hf/llava-1.5-7b-hf",
+    "llava-m3": M3_IDS["llava-m3"],
     "llava-13b": "llava-hf/llava-1.5-13b-hf", "llava-next": "llava-hf/llava-v1.6-vicuna-7b-hf",
     "qwen": "Qwen/Qwen2.5-VL-7B-Instruct", "qwen-7b": "Qwen/Qwen2.5-VL-7B-Instruct",
     "qwen-3b": "Qwen/Qwen2.5-VL-3B-Instruct",
@@ -83,13 +100,19 @@ class VLMHandle:
 
     def __init__(self, model, processor=None, *, prepare_fn: Optional[Callable] = None,
                  tokenizer=None, read_layer_frac: float = 0.70, query_layer: int = 2,
-                 image_token_id: Optional[int] = None, name: str = ""):
+                 image_token_id: Optional[int] = None, name: str = "",
+                 positions: str = "original", image_transform: Optional[Callable] = None):
+        if positions not in POSITIONS:
+            raise ValueError(f"positions must be one of {POSITIONS}")
         self.model = model
         self.model.eval()
         self.model.requires_grad_(False)
         self.processor = processor
         self.tokenizer = tokenizer if tokenizer is not None else getattr(processor, "tokenizer", processor)
         self._prepare_fn = prepare_fn
+        self.positions = positions
+        self.image_transform = image_transform
+        self.extra_info: Dict = {}           # e.g. the M3 weight-loading report
         self.name = name or type(model).__name__
         self.text_name, self.text_model = _find_text_model(model)
         self.layers = self.text_model.layers
@@ -109,7 +132,13 @@ class VLMHandle:
     def from_pretrained(cls, model: str, *, model_id: str = "", dtype: str = "auto",
                         device: str = "cuda", single_device: bool = False,
                         load_4bit: bool = False, read_layer_frac: float = 0.70,
-                        query_layer: int = 2, attn_implementation: Optional[str] = None):
+                        query_layer: int = 2, attn_implementation: Optional[str] = None,
+                        positions: str = "original", pad_square: bool = False):
+        """``positions``: "original" (default, all earlier results) or "contiguous" (v3.3).
+        ``pad_square``: LLaVA-1.5's expand2square padding (mean colour) before the processor;
+        both LLaVA-1.5 and its M3 fine-tune were trained with it (image_aspect_ratio="pad"),
+        the HF processor does not do it. ``model="llava-m3"`` (or a model_id under mucai/)
+        loads the Matryoshka checkpoint through ``csc_vlm.m3``."""
         import importlib
         from transformers import AutoProcessor
         mid = model_id or DEFAULT_IDS.get(model, model)
@@ -117,7 +146,7 @@ class VLMHandle:
             print("[vlm][warn] CUDA not available; falling back to CPU (slow).")
             device = "cpu"
         td = resolve_dtype(dtype, device)
-        processor = AutoProcessor.from_pretrained(mid, trust_remote_code=True)
+        is_m3 = model in M3_IDS or mid.startswith("mucai/")
         base = dict(trust_remote_code=True)
         if device.startswith("cuda"):
             base["device_map"] = {"": device if ":" in device else 0} if single_device else "auto"
@@ -126,6 +155,25 @@ class VLMHandle:
         if load_4bit:
             from transformers import BitsAndBytesConfig
             base["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=td)
+        if is_m3:
+            from .m3 import load_m3_llava
+            if load_4bit:
+                raise ValueError("llava-m3 is loaded by copying full-precision weights; --load-4bit is not supported")
+            if positions != "contiguous":
+                print("[vlm][warn] llava-m3 was trained with CONTIGUOUS positions after pooling; "
+                      f"you asked for positions={positions!r}")
+            mdl, processor, report = load_m3_llava(m3_id=mid, base_id=M3_BASE.get(model, M3_BASE["llava-m3"]),
+                                                   dtype=td, **base)
+            if not device.startswith("cuda"):
+                mdl = mdl.to(device)
+            h = cls(mdl, processor, read_layer_frac=read_layer_frac, query_layer=query_layer, name=mid,
+                    positions=positions)
+            h.extra_info["m3_weights"] = report
+            if pad_square:
+                from .m3 import pad_square_transform
+                h.image_transform = pad_square_transform(processor)
+            return h
+        processor = AutoProcessor.from_pretrained(mid, trust_remote_code=True)
         tfm = importlib.import_module("transformers")
         tried, mdl = [], None
         for cls_name in ("AutoModelForImageTextToText", "AutoModelForVision2Seq", "AutoModel",
@@ -154,7 +202,11 @@ class VLMHandle:
             raise RuntimeError(f"could not load {mid!r}:\n  " + "\n  ".join(tried))
         if not device.startswith("cuda"):
             mdl = mdl.to(device)
-        h = cls(mdl, processor, read_layer_frac=read_layer_frac, query_layer=query_layer, name=mid)
+        h = cls(mdl, processor, read_layer_frac=read_layer_frac, query_layer=query_layer, name=mid,
+                positions=positions)
+        if pad_square:
+            from .m3 import pad_square_transform
+            h.image_transform = pad_square_transform(processor)
         if td == torch.float16 and "qwen" in mid.lower():
             print("[vlm][warn] Qwen2.5-VL in float16 is prone to activation overflow; "
                   "prefer --dtype bfloat16 (Ampere+) or float32.")
@@ -177,13 +229,20 @@ class VLMHandle:
                 "multi_device": len(set(layer_devs) | {str(self.device)}) > 1}
 
     def describe(self) -> Dict:
-        return {"model": self.name, "text_backbone": self.text_name, "n_layers": self.n_layers,
-                "hidden": self.hidden, "read_layer": self.read_layer,
-                "query_layer": self.query_layer, "dtype": str(self.dtype),
-                "image_token_id": self.image_token_id, "devices": self.device_layout()}
+        d = {"model": self.name, "text_backbone": self.text_name, "n_layers": self.n_layers,
+             "hidden": self.hidden, "read_layer": self.read_layer,
+             "query_layer": self.query_layer, "dtype": str(self.dtype),
+             "image_token_id": self.image_token_id, "devices": self.device_layout(),
+             "positions": self.positions,
+             "image_transform": (getattr(self.image_transform, "__name__", type(self.image_transform).__name__)
+                                 if self.image_transform is not None else None)}
+        d.update(self.extra_info)
+        return d
 
     # ------------------------------------------------------------------ prompts
     def prepare(self, image, prompt: str) -> Dict:
+        if self.image_transform is not None:
+            image = self.image_transform(image)
         if self._prepare_fn is not None:
             inp = self._prepare_fn(image, prompt)
         else:
@@ -344,6 +403,8 @@ class VLMHandle:
             else:
                 base = emb_span.detach()
             plan = plan_fn(base.detach(), runs)
+            if self.positions == "contiguous":
+                plan.info["positions"] = "contiguous"
             state["plan"] = plan
             passthrough = (not make_leaf and carriers_override is None and span_delta is None
                            and not plan.shortened and plan.mask_zero_rows.numel() == 0

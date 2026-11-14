@@ -88,6 +88,59 @@ python scripts/analyze_attack.py runs_attack/*/attack_results.json
 
 ---
 
+## Pipeline v3.3 (2026-11-14): learned vs frozen compression (`m3.py`, `m3_contrast.py`, `capacity.py`)
+
+The strategic review (`claude/strategic-review-2026-11-13.md`) found that inference-time
+token dropping on a FROZEN model cannot create superposition pressure: the maps are fixed,
+removing inputs removes evidence. The only regime where "fewer carriers -> more features per
+carrier" can be true is a model TRAINED at the reduced budget. v3.3 tests exactly that with
+two models of identical architecture and the identical operator:
+
+| model | regime | weights |
+|---|---|---|
+| `llava` (LLaVA-1.5-7B) | frozen: never saw pooled inputs | `llava-hf/llava-1.5-7b-hf` |
+| `llava-m3` (Matryoshka M3, ICLR 2025) | learned: fine-tuned so 576/144/36/9/1 pooled tokens all work | `mucai/llava-v1.5-7b-m3` (original LLaVA format, copied into the HF skeleton with a strictly verified key map; see `csc_vlm/m3.py`) |
+
+M3's operator is `F.avg_pool2d(kernel=stride)` on the LM-input visual embeddings AFTER the
+projector, with position ids re-numbered 0..T'-1. That is our `pool` (`pool_groups_2d` builds
+the same groups; `tests/test_m3_contrast.py` checks it against `avg_pool2d`) plus the new
+`--positions contiguous`. Both models also get LLaVA's `expand2square` padding (`--pad-square`;
+the HF processor centre-crops instead). Default `--positions original` reproduces every earlier
+result bit for bit.
+
+**New measurements (`scripts/run_m3_contrast.py`, forward only):**
+- **probe capacity** F_eff: how many of the 80 COCO concepts a whitened linear probe (fit on
+  the monitor split) decodes on the eval split (AUROC >= 0.75) from (i) the mean LM-input carrier
+  (the compressed block the LM receives), (ii) the read-layer span, (iii) the last-token read;
+  refit and FROZEN (keep-1) probes, CIs over images;
+- **packing indices** F_eff / N and rho_hat = F_eff / (N * d_eff_tok) with d_eff_tok the
+  participation ratio of pooled carrier samples;
+- the Stage-0 metrics, the answer bias (share of positive answers, by label), `inp_pr`.
+
+**Pre-registered reading (`scripts/analyze_m3_contrast.py`):**
+- **G-PACK** (learned packing): per concept, retention(M3) - retention(vanilla) of the LM-input
+  AUROC at keeps 1/16 and 1/64 for `pool`; PASS iff the CI over concepts lies above 0 at both.
+  Internal control: M3 `pool` vs M3 `drop_random` at the same budget.
+- **G-SIGN** (sign-corrected mechanism, patch-leaf attacks on the learned model): plain attacks
+  cheaper (beta_free > 0) AND monitor leverage rises (beta_T < 0); differences of slopes M3 -
+  vanilla from per-image paired differences (same images, same seed).
+
+```
+python scripts/run_m3_contrast.py --self-check                                      # CPU
+python scripts/build_multilabel_dataset.py --download --output data/coco_multilabel --n 480
+python scripts/run_m3_contrast.py --model llava    --out runs_m3/llava_vanilla          # bf16, forward only
+python scripts/run_m3_contrast.py --model llava-m3 --out runs_m3/llava_m3
+python scripts/analyze_m3_contrast.py --vanilla runs_m3/llava_vanilla/contrast_results.json \
+                                      --m3 runs_m3/llava_m3/contrast_results.json
+# attacks (fp32, patch leaf, pool, keeps 1/4 1/16 1/64), only if the forward half is clean:
+python scripts/run_attack.py --model llava-m3 --dataset cocoml:data/coco_multilabel:bottle --leaf patch \
+       --modes free,thr,thrq --methods pool --selections frozen --keeps 1,0.25,0.0625,0.015625 \
+       --positions contiguous --pad-square --out runs_attack/llava_m3_patch      # and --model llava
+sbatch scripts/run_m3.slurm            # tasks 0-1 forward (vanilla, M3), 2-3 attacks; PILOT=1 for the attacks
+```
+
+---
+
 ## Run order (each step decides the next)
 
 ```
@@ -214,6 +267,15 @@ python -m pytest tests/ -v
   - the exact min-norm solver and closed-form agreement;
   - brute-force optimality on curved targets;
   - the full grid runs end to end with verified successes, and resume works.
+* `tests/test_m3_contrast.py` (v3.3, 12 tests) checks: contiguous positions reach the
+  rotary module as arange(T') and leave keep=1 untouched; `pool` == M3's `avg_pool2d`;
+  the M3 -> HF key map round-trips a fake original-format checkpoint (incl. the padded
+  vocab rows) and refuses missing / extra tensors on both transformers layouts;
+  expand2square; the capacity metric counts exactly the encoded concepts (Woodbury LDA ==
+  direct solve); the cocoml loader keeps one image order for the contrast and the attacks;
+  the contrast collector + pairing analysis end to end; the patch-leaf attack with
+  contiguous positions (gradient vs finite difference); the attack pairing recovers known
+  slope differences.
 
 ## Layout
 ```

@@ -43,11 +43,19 @@ Operators (``METHODS``)
   mask_norm     LEGACY: the drop_norm selection done by attention-mask zeroing
                 with no shortening. Used only to verify mask == drop.
 
-Positions: shortened plans KEEP each surviving row's ORIGINAL position id. A
-pooled carrier takes its first member's position. With positions preserved,
+Positions: by default shortened plans KEEP each surviving row's ORIGINAL position
+id. A pooled carrier takes its first member's position. With positions preserved,
 drop_norm and mask_norm are mathematically identical: both remove the same keys
 from every softmax, and the surviving queries keep their RoPE phases. The
 preflight script verifies this numerically on the real model.
+
+``plan.info["positions"] == "contiguous"`` (pipeline v3.3) instead re-numbers the
+shortened sequence 0..T'-1. This is how a model that was TRAINED at the reduced
+budget sees its input (Matryoshka M3 splices the pooled image features into the
+sequence and sets position_ids = arange), and how any real deployment of pooling
+behaves. ``VLMHandle(positions="contiguous")`` sets it on every plan it runs.
+Models with multi-axis rotary position ids (Qwen2-VL mrope, [3, B, T]) are not
+supported in contiguous mode and raise.
 
 Pitfall handled: in transformers >= 5.x, ``create_causal_mask`` treats any jump
 in ``position_ids`` as a packed-sequence boundary WHEN ``attention_mask is None``.
@@ -62,13 +70,14 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
-__all__ = ["METHODS", "SHORTENING", "LEGACY", "Plan", "Run", "build_plan",
+__all__ = ["METHODS", "SHORTENING", "LEGACY", "POSITIONS", "Plan", "Run", "build_plan",
            "materialize", "update_lm_kwargs", "pool_groups_1d", "pool_groups_2d"]
 
 METHODS = ("none", "pool", "drop_norm", "drop_random", "drop_query",
            "merge_dup", "mask_norm")
 SHORTENING = ("pool", "drop_norm", "drop_random", "drop_query")
 LEGACY = ("merge_dup", "mask_norm")
+POSITIONS = ("original", "contiguous")
 
 
 @dataclass
@@ -329,7 +338,19 @@ def update_lm_kwargs(plan: Plan, kwargs: dict) -> dict:
         kwargs["attention_mask"] = new_am
     if plan.shortened:
         pid = kwargs.get("position_ids", None)
-        if pid is None:
+        contiguous = plan.info.get("positions", "original") == "contiguous"
+        if contiguous:
+            # re-number the shortened sequence 0..T'-1 (how a budget-trained model, e.g.
+            # Matryoshka M3, and any real pooling deployment see the input)
+            if pid is not None and pid.dim() > 2:
+                raise NotImplementedError("contiguous positions are not supported for multi-axis "
+                                          "(mrope, [3, B, T]) position ids; use positions='original'")
+            if pid is not None and pid.shape[-1] != T:
+                raise RuntimeError(f"position_ids length {pid.shape[-1]} != {T}")
+            pdev = pid.device if pid is not None else dev
+            pdt = pid.dtype if pid is not None else torch.long
+            kwargs["position_ids"] = torch.arange(plan.new_len, device=pdev, dtype=pdt)[None]
+        elif pid is None:
             kwargs["position_ids"] = plan.pos_index[None].to(dev)
         else:
             if pid.shape[-1] != T:
