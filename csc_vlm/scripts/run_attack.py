@@ -187,6 +187,11 @@ def main():
     ap.add_argument("--methods", default=",".join(DEFAULT_METHODS))
     ap.add_argument("--keeps", default=",".join(str(k) for k in DEFAULT_KEEPS))
     ap.add_argument("--n-images", type=int, default=32)
+    ap.add_argument("--n-eval", type=int, default=256,
+                    help="size of the eval split; the attacked images are its first --n-images. Fixed so the "
+                         "monitor split (and every probe) does not depend on --n-images (Step-1 fix: before, "
+                         "n_eval = max(n_images, 16) moved the monitor split between pilot and full runs and away "
+                         "from the forward/Stage-0 runs, which use 256 / 144)")
     ap.add_argument("--n-monitor", type=int, default=144)
     ap.add_argument("--per-class", type=int, default=300)
     ap.add_argument("--iters", type=int, default=200, help="max iterations (early stop on convergence)")
@@ -239,7 +244,7 @@ def main():
     images, labels = load_images(args.dataset, per_class=args.per_class, seed=args.seed)
     s0cfg = Stage0Config(model=args.model, model_id=args.model_id, dataset=args.dataset,
                          read_layer_frac=args.read_layer_frac, query_layer=args.query_layer,
-                         device=args.device, dtype=args.dtype, n_eval=max(args.n_images, 16),
+                         device=args.device, dtype=args.dtype, n_eval=max(args.n_eval, args.n_images),
                          n_monitor=args.n_monitor, seed=args.seed, positions=args.positions,
                          pad_square=args.pad_square)
     handle = VLMHandle.from_pretrained(args.model, model_id=args.model_id, dtype=args.dtype,

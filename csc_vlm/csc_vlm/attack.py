@@ -805,6 +805,9 @@ def run_attacks(coll, *, leaf: str, keeps=DEFAULT_KEEPS, methods=DEFAULT_METHODS
         with open(out_path) as f:
             old = json.load(f)
         same = all(old.get(k) == R[k] for k in ("leaf", "modes", "monitor", "cfg"))
+        # the probes depend on the monitor split: never merge records attacked against different splits
+        oc, nc = old.get("config", {}), R["config"]
+        same = same and all(oc.get(k) == nc.get(k) for k in ("n_eval", "n_monitor") if k in oc or k in nc)
         if same:
             R["records"] = [r for r in old.get("records", []) if "modes" in r]   # retry errors
             R["probes"] = old.get("probes", {})

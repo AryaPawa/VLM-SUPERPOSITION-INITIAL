@@ -14,6 +14,7 @@ from csc_vlm._io import utf8_stdio  # noqa: E402
 utf8_stdio()
 from csc_vlm.attack import save_json  # noqa: E402
 from csc_vlm.attack_analysis import analyze_attack, format_attack  # noqa: E402
+from csc_vlm.attack_diagnostics import analyze_directions, format_directions  # noqa: E402
 
 
 def main():
@@ -25,8 +26,12 @@ def main():
         with open(path) as f:
             R = json.load(f)
         S = analyze_attack(R)
+        S["directions"] = analyze_directions(R)
         print(f"== {path}  model={R.get('config', {}).get('model')}  dataset={R.get('config', {}).get('dataset')}")
-        print(format_attack(S) + "\n")
+        print(format_attack(S))
+        print("  NOTE: pooled T / binding / incidental numbers above mix attack directions and have no "
+              "false-alarm baseline; read section [5].")
+        print(format_directions(S["directions"]) + "\n")
         if a.json_out:
             save_json(S, os.path.join(os.path.dirname(path), "attack_summary.json"))
 

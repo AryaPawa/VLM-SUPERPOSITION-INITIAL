@@ -37,6 +37,7 @@ from csc_vlm._io import utf8_stdio  # noqa: E402
 utf8_stdio()
 from csc_vlm import stats as st  # noqa: E402
 from csc_vlm.attack_analysis import rows_of  # noqa: E402
+from csc_vlm.attack_diagnostics import free_star  # noqa: E402
 from csc_vlm.m3_contrast import CAP_REPS  # noqa: E402
 
 
@@ -89,6 +90,20 @@ def capacity_contrast(Rv, Rm, method, rep, B=2000, seed=0):
     return out
 
 
+def invariant_reps(R, method, tol=1e-9):
+    """Representations whose per-concept AUROCs are identical at every keep for this method. For ``pool``
+    with equal kernel=stride groups the mean of the pooled carriers equals the mean of all carriers, so
+    ``inp_mean`` is the same vector at every keep: any statistic on it is 0 by construction (Step-1 finding)."""
+    cap = R["capacity"].get(method, {})
+    out = []
+    for rep in CAP_REPS:
+        vals = [cap[k][rep]["auroc"] for k in cap if rep in cap[k]]
+        if len(vals) >= 2 and all(set(v) == set(vals[0]) and all(abs(v[c] - vals[0][c]) <= tol for c in v)
+                                  for v in vals[1:]):
+            out.append(rep)
+    return out
+
+
 def forward_report(Rv, Rm):
     L = ["=" * 112, " LEARNED (M3) vs FROZEN (vanilla LLaVA-1.5-7B) -- forward-only contrast",
          f"   vanilla: {Rv['config'].get('model')}  positions={Rv['config'].get('positions')}  "
@@ -118,13 +133,23 @@ def forward_report(Rv, Rm):
                      f"{rv['cap_last_mean']:.3f}/{rm['cap_last_mean']:.3f}  | "
                      f"{rv['feff_per_carrier_inp']:.3f}/{rm['feff_per_carrier_inp']:.3f}   "
                      f"{rv['inp_pr']:5.1f}/{rm['inp_pr']:5.1f}")
+        degen = sorted(set(invariant_reps(Rv, m)) | set(invariant_reps(Rm, m)))
+        if degen:
+            L.append(f"   DEGENERATE for {m}: {', '.join(degen)} identical at every keep (operator-invariant); "
+                     "excluded from G-PACK, and F/N, rho_hat built on them are arithmetic")
         for rep in CAP_REPS:
+            if rep in degen:
+                continue
             cc = capacity_contrast(Rv, Rm, m, rep)
             if cc:
                 L.append(f"   G-PACK on {rep:8s}: retention(M3) - retention(van), CI over concepts:  " +
                          "  ".join(f"k={k}: {v['mean']:+.3f}[{v['lo']:+.3f},{v['hi']:+.3f}] "
                                    f"(m3 {v['ret_m3']:+.3f} vs van {v['ret_van']:+.3f})" for k, v in cc.items()))
-    if "pool" in methods:
+    if "pool" in methods and "inp_mean" in (set(invariant_reps(Rv, "pool")) | set(invariant_reps(Rm, "pool"))):
+        L.append("\n G-PACK (pre-registered: pool, LM-input mean carrier): INVALID -- the statistic is identically 0 "
+                 "by construction (pooling preserves the global mean). Not a FAIL. Use the read-layer rows above and "
+                 "the block-level carrier test (Step 2).")
+    elif "pool" in methods:
         cc = capacity_contrast(Rv, Rm, "pool", "inp_mean")
         small = [k for k in cc if float(k) <= 0.0625 + 1e-9]
         if small:
@@ -148,14 +173,32 @@ def forward_report(Rv, Rm):
 # --------------------------------------------------------------------------- #
 # attack half
 # --------------------------------------------------------------------------- #
-def _cost_table(rows, method, sel="frozen"):
-    """(image, keep) -> {mode: (ak, cost)} for ok rows with positive cost (incl. the keep-1 baseline)."""
+def _cost_table(rows, method, sel="frozen", y=None, R=None):
+    """(image, keep) -> {mode: (ak, cost)} for ok rows with positive cost (incl. the keep-1 baseline).
+    With ``R`` (the attack_results dict) the free cost is replaced by OC_free* = min over every verified
+    flip of the record (free, hidden modes, eq, PGD), so T* = OC_hidden / OC_free* >= 1 (Step-1 fix)."""
     d = {}
     for r in rows:
         if not ((r["method"] == method and r["sel"] == sel) or (r["method"] == "none" and r["keep"] >= 1.0)):
             continue
+        if y is not None and r["y"] != y:
+            continue
         if r["status"] == "ok" and r["cost"] is not None and r["cost"] > 0:
             d.setdefault((r["image"], r["keep"]), {})[r["mode"]] = (r["ak"], r["cost"])
+    if R is not None:
+        fstar = {}
+        for rec in R["records"]:
+            if "modes" not in rec:
+                continue
+            if not ((rec["method"] == method and rec.get("selection", "frozen") == sel) or rec["method"] == "none"):
+                continue
+            if y is not None and int(rec["y"]) != y:
+                continue
+            f = free_star(rec)
+            if f["cost"] is not None and f["cost"] > 0:
+                fstar[(int(rec["image"]), float(rec["keep"]))] = (float(rec["actual_keep"]), f["cost"])
+        for key, v in fstar.items():
+            d.setdefault(key, {})["free"] = v
     return d
 
 
@@ -195,10 +238,18 @@ def attack_report(Av, Am, hm="thr"):
     L = ["\n" + "=" * 112, f" ATTACK HALF (patch leaf, frozen selection, hidden mode = {hm}): "
          "beta = d log X / d log keep; beta > 0 => X FALLS under compression", "=" * 112,
          f"   same images: {Av.get('images') == Am.get('images')}   vanilla leaf={Av['leaf']}  m3 leaf={Am['leaf']}"]
+    L.append("   costs use OC_free* (min over every verified flip), so T* >= 1; rows by direction follow "
+             "(y=1: toward 'absent', y=0: toward 'present')")
     for m in methods:
-        tv, tm = _cost_table(rv, m), _cost_table(rm, m)
+        tv, tm = _cost_table(rv, m, R=Av), _cost_table(rm, m, R=Am)
         sv, sm, sd = _slopes(tv, hm), _slopes(tm, hm), _slope_diff(tv, tm, hm)
         L.append(f"\n[{m}]")
+        for yy in (0, 1):
+            tvy, tmy = _cost_table(rv, m, y=yy, R=Av), _cost_table(rm, m, y=yy, R=Am)
+            for name, s_ in (("vanilla", _slopes(tvy, hm)), ("m3     ", _slopes(tmy, hm))):
+                if s_:
+                    L.append(f"   y={yy} {name}: log OC_free* {_fs(s_['log_free'])}  log T* {_fs(s_['log_T'])}  "
+                             f"(images {s_['n_images']})")
         for name, s in (("vanilla", sv), ("m3     ", sm)):
             if s:
                 L.append(f"   {name}: log OC_free {_fs(s['log_free'])}  log T_true {_fs(s['log_T'])}  "

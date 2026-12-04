@@ -206,6 +206,14 @@ def summarize_contrast(R: Dict, B: int = 1000) -> Dict:
         S["logmargin_slope"][m] = st.paired_slope(np.array(x), np.array(y), np.array(g), B=B)
         S["capacity_retention"][m] = {rep: _retention(R[m], f"cap_{rep}_mean") for rep in CAP_REPS}
         S["capacity_retention"][m]["last_auroc_refit"] = _retention(R[m], "last_auroc_refit")
+    for m in R["methods"]:                       # Step-1: flag operator-invariant representations
+        cap = R["capacity"].get(m, {})
+        for rep in CAP_REPS:
+            vals = [cap[k][rep]["auroc"] for k in cap]
+            if len(vals) >= 2 and all(all(abs(v[c] - vals[0][c]) <= 1e-9 for c in vals[0]) for v in vals[1:]):
+                S["notes"].append(f"[{m}] '{rep}' is identical at every keep (operator-invariant: pooling with equal "
+                                  f"groups preserves the global mean); capacity, F_eff/N and rho_hat on it carry no "
+                                  f"information about compression.")
     k0 = R[R["methods"][0]][0]
     if k0.get("cap_inp_mean_n", 0) < 5:
         S["notes"].append("fewer than 5 concepts decodable from the LM-input block at keep=1: the "
