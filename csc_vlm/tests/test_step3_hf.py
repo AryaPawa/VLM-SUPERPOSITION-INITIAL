@@ -1,0 +1,115 @@
+"""Step 3: the Hugging Face loaders (pope:hf, gqa:hf) on in-memory datasets with the EXACT schemas seen
+on Kaggle (2026-12-04 log). load_dataset is monkeypatched, so no network is needed."""
+import os
+import sys
+
+import numpy as np
+import pytest
+
+datasets = pytest.importorskip("datasets")
+from PIL import Image  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+
+SPLITS = ("adversarial", "popular", "random")
+
+
+def _img(i):
+    return Image.fromarray(np.full((12, 16, 3), i % 255, np.uint8))
+
+
+def fake_pope(n_img=10):
+    """lmms-lab/POPE test: ['id','question_id','question','answer','image_source','image','category'], rows
+    stored split by split (adversarial first, as in the HF viewer); same images in every split."""
+    rows = {k: [] for k in ("id", "question_id", "question", "answer", "image_source", "image", "category")}
+    r = 0
+    for sp in SPLITS:
+        for j in range(n_img):
+            for t in range(2):
+                rows["id"].append(str(r)); rows["question_id"].append(str(r + 1))
+                rows["question"].append(f"Is there a thing{t} in the image?")
+                rows["answer"].append("yes" if (j + t) % 2 else "no")
+                rows["image_source"].append(f"COCO_val2014_{j:012d}")
+                rows["image"].append(_img(j)); rows["category"].append(sp)
+                r += 1
+    return datasets.Dataset.from_dict(rows, features=datasets.Features({
+        **{k: datasets.Value("string") for k in rows if k != "image"}, "image": datasets.Image()}))
+
+
+def fake_gqa():
+    """lmms-lab/GQA testdev_balanced_instructions + testdev_balanced_images (columns as on Kaggle)."""
+    q = {"id": [], "imageId": [], "question": [], "answer": [], "fullAnswer": [], "isBalanced": [],
+         "groups": [], "entailed": [], "equivalent": [], "types": [], "annotations": [], "semantic": [],
+         "semanticStr": []}
+    answers = ["yes", "no", "left", "red", "Yes", "no."]
+    for i in range(36):
+        a = answers[i % len(answers)]
+        q["id"].append(f"q{i}"); q["imageId"].append(f"n{i % 6}" if i < 34 else "missing_image")
+        q["question"].append(f"Is the cup on the table {i}?"); q["answer"].append(a)
+        q["fullAnswer"].append(f"{a}."); q["isBalanced"].append(True)
+        q["groups"].append({"global": None, "local": "10c-cup"}); q["entailed"].append(["x"])
+        q["equivalent"].append(["y"])
+        q["types"].append({"structural": "verify" if i % 2 else "logical", "semantic": "rel", "detailed": "relS"})
+        q["annotations"].append({"answer": {}, "question": {}, "fullAnswer": {}}); q["semantic"].append([])
+        q["semanticStr"].append("select: cup")
+    ims = datasets.Dataset.from_dict({"id": [f"n{k}" for k in range(6)], "image": [_img(k) for k in range(6)]},
+                                     features=datasets.Features({"id": datasets.Value("string"),
+                                                                 "image": datasets.Image()}))
+    return datasets.Dataset.from_list([{k: q[k][i] for k in q} for i in range(36)]), ims
+
+
+@pytest.fixture
+def fake_hub(monkeypatch):
+    pope = fake_pope()
+    gq, gi = fake_gqa()
+    calls = []
+
+    def load_dataset(name, config=None, split=None, **kw):
+        calls.append((name, config, split))
+        if name == "lmms-lab/POPE" and split == "test":
+            return pope
+        if name == "lmms-lab/GQA" and split == "testdev":
+            return {"testdev_balanced_instructions": gq, "testdev_balanced_images": gi}[config]
+        raise AssertionError(f"unexpected load_dataset({name!r}, {config!r}, split={split!r})")
+    monkeypatch.setattr(datasets, "load_dataset", load_dataset)
+    return calls
+
+
+def test_pope_hf_specs(fake_hub):
+    from csc_vlm.vqa import load_vqa, split_by_image, subset_items
+    d = load_vqa("pope:hf")                                   # the spec that crashed on Kaggle
+    assert len(d) == 60 and sorted(set(d.groups)) == list(SPLITS)
+    assert d.labels.mean() == 0.5 and len(set(d.image_ids)) == 10
+    im = d.images[0]
+    assert im.mode == "RGB" and im.size == (16, 12)
+    a = load_vqa("pope:hf:adversarial")
+    assert len(a) == 20 and set(a.groups) == {"adversarial"}
+    assert len(load_vqa("pope:hf:random+popular")) == 40
+    with pytest.raises(ValueError, match="bogus"):
+        load_vqa("pope:hf:bogus")
+    ev, mon = split_by_image(d.image_ids, 0, 24, seed=0)
+    assert not set(np.asarray(d.image_ids)[ev]) & set(np.asarray(d.image_ids)[mon])
+    s = subset_items(d, 18, seed=0)
+    assert set(s.groups) == set(SPLITS)
+
+
+def test_gqa_hf_spec(fake_hub):
+    from csc_vlm.vqa import load_vqa
+    g = load_vqa("gqa:hf")
+    # yes/no only ("Yes" and "no." normalise), and questions whose image is missing are dropped
+    assert len(g) == 22 and set(g.labels.tolist()) == {0, 1}
+    assert set(g.groups) <= {"verify", "logical"} and g.images[0].mode == "RGB"
+    g8 = load_vqa("gqa:hf:8")
+    assert len(g8) == 8 and int(g8.labels.sum()) == 4
+
+
+def test_prepare_vqa_data_check(fake_hub, monkeypatch, capsys):
+    """The exact script that failed on Kaggle (IndexError in load_vqa('pope:hf'))."""
+    import prepare_vqa_data
+    monkeypatch.setattr(sys, "argv", ["prepare_vqa_data.py", "--check"])
+    with pytest.raises(SystemExit) as e:
+        prepare_vqa_data.main()
+    out = capsys.readouterr().out
+    assert e.value.code == 0, out
+    assert "[ok] pope:hf: 60 yes/no items on 10 images" in out and "[ok] gqa:hf:200" in out

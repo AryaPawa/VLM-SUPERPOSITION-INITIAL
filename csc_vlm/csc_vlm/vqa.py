@@ -211,7 +211,8 @@ def load_vqa(spec: str, seed: int = 0, loader_kw=None) -> VQAData:
         hf = len(parts) >= 2 and parts[1] == "hf"
         if not hf and len(parts) < 3:
             raise ValueError("pope spec: pope:hf[:splits] or pope:<json_dir>:<image_dir>[:splits]")
-        sp = parts[2] if hf else (parts[3] if len(parts) > 3 else "")
+        sp_at = 2 if hf else 3                    # pope:hf[:splits] | pope:<json>:<img>[:splits]
+        sp = parts[sp_at] if len(parts) > sp_at else ""
         splits = tuple(sp.split("+")) if sp else POPE_SPLITS
         bad = [x for x in splits if x not in POPE_SPLITS]
         if bad:                                   # validate before touching any file / download

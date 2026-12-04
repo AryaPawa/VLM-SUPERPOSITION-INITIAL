@@ -8,6 +8,10 @@
 #   !bash scripts/kaggle/step3_kaggle.sh full-a   # full LLaVA | M3: POPE, VG, GQA (~4-5.5 h)   [after pilot review]
 #   !bash scripts/kaggle/step3_kaggle.sh full-b   # full Qwen-3B: POPE | GQA (~3.5-5 h)          [after pilot review]
 #   !bash scripts/kaggle/step3_kaggle.sh status   # last lines of every task log
+#   !bash scripts/kaggle/step3_kaggle.sh setup-vg / vg-pilot / vg   # the VG packing part on its own (optional)
+#
+# The Visual Genome packing test is OPTIONAL: it feeds G-PACK v2 only, not the Step-3 gates (G3-a..e) that
+# decide Step 4. If the VG inventory cannot be built, setup warns and continues, and the VG tasks are skipped.
 #
 # GPU use: two lanes in parallel, one model per T4 (fp16; a T4 has no native bf16). A task that runs out
 # of memory is retried on both T4s (--multi-gpu); a task that returns NaN/inf (Qwen2.5-VL can overflow in
@@ -79,7 +83,8 @@ vg() {
 lane() {
   local GPU=$1 MODEL=$2 PILOT=$3
   vqa "$GPU" "$MODEL" pope:hf pope "$PILOT" "$DT" 0
-  vg "$GPU" "$MODEL" "$PILOT" "$DT" 0
+  if [ -f data/vg_inventory/labels.json ]; then vg "$GPU" "$MODEL" "$PILOT" "$DT" 0
+  else say "skip  ${MODEL}_vg (no VG inventory; optional, POPE/GQA unaffected)"; fi
   [ "$PILOT" == "1" ] || vqa "$GPU" "$MODEL" gqa:hf:4000 gqa 0 "$DT" 0
   return 0
 }
@@ -100,8 +105,26 @@ retry_failed() {
   return $bad
 }
 
+# optional: Visual Genome inventory for the packing test; never fatal
+build_vg() {
+  say "== 5. Visual Genome inventory (optional; annotation zips ~0.9 GB streamed, 600 COCO images fetched) =="
+  if [ ! -f data/vg_inventory/labels.json ]; then
+    python scripts/build_vg_inventory.py --download --vg-root /tmp/vg_download --coco-images /tmp/coco_val2017 \
+           --fetch-cache /tmp/coco_vg --output data/vg_inventory --n 600 > "$L/build_vg.txt" 2>&1
+    if [ $? -ne 0 ]; then
+      tail -n 12 "$L/build_vg.txt" | sed 's/^/      /'
+      echo "  [warn] VG inventory NOT built: the packing test (G-PACK v2) will be skipped. The Step-3 gates use"
+      echo "         POPE/GQA only, so the main run is unaffected. Retry later: step3_kaggle.sh setup-vg"
+      return 1
+    fi
+    grep "^\[vg\]\|^\[coco\]\|^Wrote" "$L/build_vg.txt" | sed 's/^/  /'
+  fi
+  python -c "import json; m=json.load(open('data/vg_inventory/labels.json', encoding='utf-8')); print(f\"  VG OK: {m['n']} images, {len(m['categories'])} concepts\")"
+}
+
 need_setup() {
-  [ -f data/vg_inventory/labels.json ] || { echo "[FAIL] run 'setup' first (VG inventory missing)"; exit 1; }
+  [ -f "$L/setup_ok" ] || { echo "[FAIL] run 'setup' first (it did not finish: $L/setup_ok missing)"; exit 1; }
+  [ -f data/vg_inventory/labels.json ] || echo "[note] no VG inventory: the optional VG packing tasks will be skipped"
   export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1               # everything is cached by 'setup'
   rm -f "$L/retry.txt"
   nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
@@ -124,7 +147,7 @@ assert n >= 1, "no GPU: Settings -> Accelerator -> GPU T4 x2"
 print("auto dtype on this GPU:", resolve_dtype("auto", "cuda"))
 PY
   say "== 2. tests + self-checks (CPU) =="
-  python -m pytest tests/ -q -p no:cacheprovider 2>&1 | tail -n 2
+  python -m pytest tests/ -q -p no:cacheprovider 2>&1 | tail -n 2 || echo "  [warn] some tests failed (see above); continuing"
   for s in run_vqa_forward run_m3_contrast run_attack; do
     python scripts/$s.py --self-check > "$L/selfcheck_$s.txt" 2>&1 && echo "  $s: ALL PASS" \
       || { echo "[FAIL] $s self-check"; tail -n 20 "$L/selfcheck_$s.txt"; exit 1; }
@@ -147,13 +170,12 @@ print("MODELS OK")
 PY
   say "== 4. POPE + GQA =="
   python scripts/prepare_vqa_data.py > "$L/prepare_vqa.txt" 2>&1 || { tail -n 20 "$L/prepare_vqa.txt"; exit 1; }
-  python scripts/prepare_vqa_data.py --check 2>&1 | tail -n 5
-  say "== 5. Visual Genome inventory (annotation zips ~0.9 GB, streamed; 600 COCO images fetched) =="
-  if [ ! -f data/vg_inventory/labels.json ]; then
-    python scripts/build_vg_inventory.py --download --vg-root /tmp/vg_download --coco-images /tmp/coco_val2017 \
-           --fetch-cache /tmp/coco_vg --output data/vg_inventory --n 600 || exit 1
-  fi
-  python -c "import json; m=json.load(open('data/vg_inventory/labels.json', encoding='utf-8')); print(f\"  VG OK: {m['n']} images, {len(m['categories'])} concepts\")"
+  grep "^\[ok\]" "$L/prepare_vqa.txt" | sed 's/^/  /'
+  python scripts/prepare_vqa_data.py --check > "$L/prepare_vqa_check.txt" 2>&1 \
+    || { tail -n 20 "$L/prepare_vqa_check.txt"; echo "[FAIL] POPE/GQA not usable offline"; exit 1; }
+  tail -n 2 "$L/prepare_vqa_check.txt"
+  touch "$L/setup_ok"                                   # POPE/GQA + models ready: the main run can start
+  build_vg
   df -h /tmp "$OUT" 2>/dev/null | sed 's/^/  /'
   say "SETUP DONE in $(( (SECONDS - T0) / 60 )) min -> next: !bash scripts/kaggle/step3_kaggle.sh pilot"
   ;;
@@ -189,6 +211,23 @@ full-b)
   wait $P0 $P1
   retry_failed; RC=$?
   say "FULL-B FINISHED in $(( (SECONDS - T0) / 60 )) min (exit $RC) -> pack"
+  exit $RC
+  ;;
+
+setup-vg)
+  build_vg || exit 1
+  ;;
+
+vg|vg-pilot)
+  need_setup; T0=$SECONDS
+  [ -f data/vg_inventory/labels.json ] || { echo "[FAIL] no VG inventory: run setup-vg first"; exit 1; }
+  P=0; [ "$MODE" == "vg-pilot" ] && P=1
+  say "== VG packing only: LLaVA (GPU 0) | LLaVA-M3 (GPU 1) =="
+  vg 0 llava $P "$DT" 0 & P0=$!
+  vg 1 llava-m3 $P "$DT" 0 & P1=$!
+  wait $P0 $P1
+  retry_failed; RC=$?
+  say "VG FINISHED in $(( (SECONDS - T0) / 60 )) min (exit $RC) -> pack"
   exit $RC
   ;;
 
