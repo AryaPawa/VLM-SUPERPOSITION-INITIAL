@@ -2,10 +2,12 @@
 # run_vqa.slurm  --  STEP 3 (forward only): yes/no VQA readout + packing geometry  [written in Step 2]
 # Submit from csc_vlm/ AFTER Step 2 is merged and the data is cached:
 #
-#   python scripts/prepare_vqa_data.py                                   # login node, internet
+#   python scripts/prepare_vqa_data.py && python scripts/prepare_vqa_data.py --check   # login node, internet
 #   python scripts/build_vg_inventory.py --download --coco-images coco_download/val2017 \
-#          --output data/vg_inventory --n 600                            # login node (VG annotations only)
-#   sbatch --array=0-4 --export=ALL,PILOT=1 scripts/run_vqa.slurm         # pilot: 300 items / keeps 1, 1/16
+#          --output data/vg_inventory --n 600     # login node: VG annotation zips (streamed, low RAM)
+#                                                 # + ~600 COCO images, the missing ones fetched one by one
+# On Big Red 200 all of this (data, gate, pilot, full run, packing) is driven by scripts/br200/step3_br200.sh.
+#   sbatch --array=0-4 --export=ALL,PILOT=1 scripts/run_vqa.slurm         # pilot: 900 items (~50 images, all 3 POPE splits) / keeps 1, 1/16
 #   python scripts/analyze_vqa_forward.py runs_vqa/*_pope_pilot/vqa_forward.json
 #   sbatch --array=0-7 scripts/run_vqa.slurm                              # full job
 #   python scripts/analyze_vqa_forward.py runs_vqa/llava_pope/vqa_forward.json \
@@ -49,7 +51,7 @@ if [ "$MODEL" == "qwen-3b" ]; then POS="--positions original"; else POS="--posit
 TAG="${MODEL}_${DNAME[$ID]}"
 KEEPS="1,0.25,0.0625,0.015625"
 EXTRA=""
-if [ "$PILOT" == "1" ]; then TAG="${TAG}_pilot"; KEEPS="1,0.0625"; EXTRA="--max-items 300 --n-monitor 120"; fi
+if [ "$PILOT" == "1" ]; then TAG="${TAG}_pilot"; KEEPS="1,0.0625"; EXTRA="--max-items 900 --n-monitor 360"; fi
 
 echo "==== self-checks (CPU) ===="
 python scripts/run_vqa_forward.py --self-check || { echo "[FAIL] vqa self-check"; exit 1; }

@@ -229,17 +229,25 @@ def load_vqa(spec: str, seed: int = 0, loader_kw=None) -> VQAData:
     return data
 
 
-def subset_items(data: VQAData, max_items: int) -> VQAData:
-    """The first images (in data order) until ``max_items`` items are covered; whole images only."""
+def subset_items(data: VQAData, max_items: int, seed: int = 0) -> VQAData:
+    """A pilot-sized subset: images in a seeded random order, each with ALL of its items (every POPE
+    split / GQA question on it), until ``max_items`` items are covered. Whole images only, items stay
+    in data order. (POPE stores rows by split, so taking the first images in data order would keep a
+    single split.)"""
     if not max_items or len(data) <= max_items:
         return data
-    imgs, keep_idx = set(), []
-    for i, k in enumerate(data.image_ids):
-        if k not in imgs:
-            if len(keep_idx) >= max_items:
-                break
-            imgs.add(k)
-        keep_idx.append(i)
+    order = list(dict.fromkeys(data.image_ids))                      # unique images, first-seen order
+    perm = np.random.default_rng(seed).permutation(len(order))
+    n_of = {}
+    for k in data.image_ids:
+        n_of[k] = n_of.get(k, 0) + 1
+    imgs, total = set(), 0
+    for j in perm:
+        if total >= max_items:
+            break
+        imgs.add(order[j])
+        total += n_of[order[j]]
+    keep_idx = [i for i, k in enumerate(data.image_ids) if k in imgs]
     return VQAData(LazyImages([data.image_ids[i] for i in keep_idx], data.images._loader),
                    [data.questions[i] for i in keep_idx], data.labels[keep_idx],
                    [data.image_ids[i] for i in keep_idx], [data.groups[i] for i in keep_idx],

@@ -320,3 +320,21 @@ Plan and results: `claude/step1-results-and-plan-2026-12-04.md`, theory: `docs/t
     M3 − vanilla contrast (G-PACK v2 in `analyze_m3_contrast.py`); `scripts/build_vg_inventory.py` builds a
     Visual Genome object + attribute inventory on the COCO images already downloaded.
   * `scripts/run_vqa.slurm`: the Step-3 forward job (POPE × 3 models, VG packing × 2, GQA × 3; `PILOT=1`).
+
+## Step 3 (Dec 2026): forward-only run on real benchmarks (Big Red 200)
+
+```bash
+bash scripts/br200/step3_br200.sh setup    # login node: models, POPE/GQA cache, VG inventory, job copies
+bash scripts/br200/step3_br200.sh pilot    # GPU gate, then 5 pilot tasks (POPE x 3 models, VG x 2)
+bash scripts/br200/step3_br200.sh status
+bash scripts/br200/step3_br200.sh pack     # gate reports + JSONs + logs -> step3_results_<stamp>.tar.gz
+bash scripts/br200/step3_br200.sh full     # only after the pilot is reviewed: all 8 tasks
+```
+
+* `build_vg_inventory.py` streams the VG annotation zips (bounded memory; mirrors visualgenome.org →
+  `~ranjay` → `~ranjaykrishna`), draws the balanced selection from all ~51k VG-COCO images and fetches the
+  selected images that are not in `coco_download/val2017` from images.cocodataset.org (`--no-fetch` = old behaviour).
+* The pilot (`--max-items 900`) takes whole images in a seeded random order with all their questions, so
+  every POPE split is in it (POPE stores rows split by split).
+* Paths / account in `step3_br200.sh` follow the v3.3 BR200 run; override with `CSC_ROOT`, `CSC_CODE`,
+  `CSC_CONDA_SH`, `CSC_ENV`, `CSC_ACCOUNT`, `HF_HOME`.

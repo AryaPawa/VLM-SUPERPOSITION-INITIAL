@@ -213,7 +213,7 @@ def main():
     from csc_vlm.vqa import YesNoVLM, load_vqa, subset_items
     os.makedirs(args.out, exist_ok=True)
     data = load_vqa(args.dataset, seed=args.seed)
-    data = subset_items(data, args.max_items)
+    data = subset_items(data, args.max_items, seed=args.seed)
     print(f"[vqa] {len(data)} items on {len(set(data.image_ids))} images from {args.dataset}; "
           f"yes share {data.labels.mean():.2f}; strata {sorted(set(data.groups))}")
     cfg = Stage0Config(model=args.model, model_id=args.model_id, dataset=args.dataset,
