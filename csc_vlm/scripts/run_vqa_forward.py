@@ -54,14 +54,29 @@ def _jsonable(o):
     return str(o)
 
 
+class NonFiniteReads(RuntimeError):
+    """Raised when a forward pass returns NaN/inf (e.g. Qwen2.5-VL overflowing in float16)."""
+
+
+def check_finite(d, tag: str):
+    """Stop on NaN/inf answer margins or reads: they would silently corrupt every metric."""
+    m = np.asarray(d["margin"], float)
+    last = np.asarray(d["last"], float).reshape(len(m), -1)
+    bad = ~np.isfinite(m) | ~np.isfinite(last).all(axis=1)
+    if bad.any():
+        raise NonFiniteReads(f"NON-FINITE reads in {tag}: {int(bad.sum())}/{len(m)} items have NaN/inf "
+                             f"margins or reads (fp16 overflow? rerun with --dtype float32)")
+    return d
+
+
 def run_forward(coll, keeps=DEFAULT_KEEPS, methods=DEFAULT_METHODS, B=500, fpr=0.05, save_reads_dir=None,
                 verbose=True):
     keeps = sorted(set([1.0] + [float(k) for k in keeps]), reverse=True)
     R = {"version": "vqa-forward-v1", "keeps": keeps, "methods": list(methods), "config": coll.describe(),
          "cells": {}}
     groups_all = getattr(coll, "groups", None)
-    mon0 = coll.collect("monitor", "none", 1.0)
-    ev0 = coll.collect("eval", "none", 1.0)
+    mon0 = check_finite(coll.collect("monitor", "none", 1.0), "monitor keep=1")
+    ev0 = check_finite(coll.collect("eval", "none", 1.0), "eval keep=1")
 
     def one_cell(method, keep, ev, mon):
         g = None if groups_all is None else np.asarray(groups_all)[np.asarray(ev["ids"])]
@@ -93,8 +108,8 @@ def run_forward(coll, keeps=DEFAULT_KEEPS, methods=DEFAULT_METHODS, B=500, fpr=0
             if keep >= 1.0:
                 ev, mon = ev0, mon0
             else:
-                ev = coll.collect("eval", method, keep)
-                mon = coll.collect("monitor", method, keep)
+                ev = check_finite(coll.collect("eval", method, keep), f"eval {method} keep={keep:g}")
+                mon = check_finite(coll.collect("monitor", method, keep), f"monitor {method} keep={keep:g}")
             R["cells"][method][f"{keep:g}"] = one_cell(method, keep, ev, mon)
         base = R["cells"][method]["1"]
         for k, cell in R["cells"][method].items():

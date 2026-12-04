@@ -338,3 +338,8 @@ bash scripts/br200/step3_br200.sh full     # only after the pilot is reviewed: a
   every POPE split is in it (POPE stores rows split by split).
 * Paths / account in `step3_br200.sh` follow the v3.3 BR200 run; override with `CSC_ROOT`, `CSC_CODE`,
   `CSC_CONDA_SH`, `CSC_ENV`, `CSC_ACCOUNT`, `HF_HOME`.
+
+**Kaggle (2× T4)** — `scripts/kaggle/step3_kaggle.sh setup | pilot | pack | full-a | full-b | status`. Two lanes in
+parallel (one model per T4, fp16: a T4 has no native bf16, and `--dtype auto` now decides by compute capability);
+a task that runs out of memory is retried on both T4s, one that returns NaN/inf (Qwen2.5-VL in fp16) is retried
+in fp32 on both T4s (`run_vqa_forward.py` stops on non-finite reads instead of producing corrupt metrics).

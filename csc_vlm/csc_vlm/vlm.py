@@ -72,10 +72,14 @@ _IMG_TOKEN_STRS = ("<image>", "<|image_pad|>", "<IMG_CONTEXT>", "<image_soft_tok
 
 
 def resolve_dtype(name: str, device: str) -> torch.dtype:
+    """'auto': bf16 on GPUs with native bf16 (compute capability >= 8: A100, H100, L4, ...), fp16 on
+    older GPUs (T4, V100), fp32 on CPU. Recent torch reports ``is_bf16_supported() == True`` on a T4
+    because it counts software emulation, which is slow; so the decision uses the capability."""
     name = (name or "auto").lower()
     if name == "auto":
         if device.startswith("cuda") and torch.cuda.is_available():
-            return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            idx = int(device.split(":")[1]) if ":" in device else torch.cuda.current_device()
+            return torch.bfloat16 if torch.cuda.get_device_capability(idx)[0] >= 8 else torch.float16
         return torch.float32
     return {"float32": torch.float32, "fp32": torch.float32, "bfloat16": torch.bfloat16,
             "bf16": torch.bfloat16, "float16": torch.float16, "fp16": torch.float16}[name]

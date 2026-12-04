@@ -144,3 +144,36 @@ def test_subset_items_keeps_every_split():
     idx = [d.questions.index(x) for x in s.questions]
     assert idx == sorted(idx)                                          # data order kept
     assert subset_items(d, 0) is d and subset_items(d, 10**6) is d
+
+
+def test_resolve_dtype_uses_capability(monkeypatch):
+    """T4 (sm75): torch may report bf16 'supported' via emulation -> we must still pick fp16."""
+    import torch
+    from csc_vlm.vlm import resolve_dtype
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    for cap, want in (((7, 5), torch.float16), ((7, 0), torch.float16), ((8, 0), torch.bfloat16),
+                      ((8, 9), torch.bfloat16), ((9, 0), torch.bfloat16)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda idx=0, c=cap: c)
+        assert resolve_dtype("auto", "cuda") == want
+        assert resolve_dtype("auto", "cuda:1") == want
+    assert resolve_dtype("auto", "cpu") == torch.float32
+    assert resolve_dtype("float16", "cuda") == torch.float16 and resolve_dtype("fp32", "cuda") == torch.float32
+
+
+def test_run_forward_stops_on_nonfinite():
+    from run_vqa_forward import MockYesNo, NonFiniteReads, run_forward
+
+    class NaNAtLowKeep(MockYesNo):
+        def collect(self, split, method, keep):
+            d = super().collect(split, method, keep)
+            if keep < 1.0:
+                d = dict(d)
+                m = np.array(d["margin"], float)
+                m[3] = np.nan
+                d["margin"] = m
+            return d
+    run_forward(MockYesNo(), keeps=(1.0, 0.25), methods=("pool",), B=20, verbose=False)   # clean: no error
+    with pytest.raises(NonFiniteReads, match="NON-FINITE"):
+        run_forward(NaNAtLowKeep(), keeps=(1.0, 0.25), methods=("pool",), B=20, verbose=False)
