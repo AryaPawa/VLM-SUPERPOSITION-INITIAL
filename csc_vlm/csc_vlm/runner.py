@@ -52,7 +52,7 @@ def _ckpt_paths(outdir: str):
 
 def _save_checkpoint(path, cfg, dataset, seed, rows):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": "1.0.0",
                    "config": dataclasses.asdict(cfg),
                    "dataset": dataset,
@@ -182,7 +182,7 @@ def run_frontier(cfg: VLMConfig, dataset: str, outdir: str,
 
     # ------ Resume ------
     if resume and os.path.exists(ck_path) and os.path.exists(mon_path):
-        with open(ck_path) as f:
+        with open(ck_path, encoding="utf-8") as f:
             ck = json.load(f)
         if ck["config"].get("model") != cfg.model:
             raise ValueError(f"checkpoint model {ck['config'].get('model')} != {cfg.model}; "
@@ -291,6 +291,6 @@ def run_frontier(cfg: VLMConfig, dataset: str, outdir: str,
     print(f"[out] {fig_path}")
 
     verdict_path = os.path.join(outdir, "verdict.json")
-    with open(verdict_path, "w") as f:
+    with open(verdict_path, "w", encoding="utf-8") as f:
         json.dump(ev, f, indent=2)
     return ev

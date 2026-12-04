@@ -235,7 +235,7 @@ def main():
                     save_reads_dir=None if args.no_save_reads else args.out)
     from run_m3_contrast import _git_rev  # noqa: E402
     R.update({"git": _git_rev(), "args": vars(args), "wall_seconds": time.time() - t0})
-    with open(os.path.join(args.out, "vqa_forward.json"), "w") as f:
+    with open(os.path.join(args.out, "vqa_forward.json"), "w", encoding="utf-8") as f:
         json.dump(R, f, indent=1, default=_jsonable)
     print(f"saved: {args.out}/vqa_forward.json  ({(time.time() - t0) / 60:.1f} min)")
 

@@ -39,18 +39,42 @@ from typing import List, Tuple
 import numpy as np
 
 __all__ = ["load_images", "make_synthetic", "load_multilabel", "load_cocoml", "parse_cocoml_spec",
-           "DEFAULT_DATASET"]
+           "split_spec", "DEFAULT_DATASET"]
 
 DEFAULT_DATASET = "hf:microsoft/cats_vs_dogs"
+
+
+# --------------------------------------------------------------------------- #
+# spec parsing
+# --------------------------------------------------------------------------- #
+def split_spec(spec: str) -> List[str]:
+    """Split a dataset spec on ':' but keep Windows drive letters with their path:
+    'cocoml:C:\\data\\ml:cup' -> ['cocoml', 'C:\\data\\ml', 'cup'];
+    'pope:D:/p:E:/img:random' -> ['pope', 'D:/p', 'E:/img', 'random'].
+    A field is re-joined with the next one only if it is a single letter (not the first field) and
+    the next field starts with '\\' or '/' -- which no spec keyword or category name does."""
+    raw = (spec or "").split(":")
+    out: List[str] = []
+    i = 0
+    while i < len(raw):
+        p = raw[i]
+        if (out and len(p) == 1 and p.isalpha() and i + 1 < len(raw)
+                and raw[i + 1][:1] in ("\\", "/")):
+            out.append(p + ":" + raw[i + 1])
+            i += 2
+        else:
+            out.append(p)
+            i += 1
+    return out
 
 
 # --------------------------------------------------------------------------- #
 # multi-label COCO (pipeline v3.3: probe capacity)
 # --------------------------------------------------------------------------- #
 def parse_cocoml_spec(spec: str):
-    """'cocoml:<root>[:<category>]' -> (root, category). Windows drive letters are not
-    supported in the root (use a relative path)."""
-    parts = spec.split(":")
+    """'cocoml:<root>[:<category>]' -> (root, category). The root may be a Windows path with a
+    drive letter (``split_spec``)."""
+    parts = split_spec(spec)
     if len(parts) < 2 or not parts[1]:
         raise ValueError("cocoml spec needs a root: cocoml:<root>[:<category>]")
     root = parts[1]
@@ -66,7 +90,7 @@ def load_multilabel(root: str):
     if not os.path.exists(meta_path):
         raise ValueError(f"multi-label dataset not found at '{root}'. Build it first:\n"
                          f"  python scripts/build_multilabel_dataset.py --download --output {root}")
-    with open(meta_path) as f:
+    with open(meta_path, encoding="utf-8") as f:
         meta = json.load(f)
     cats = list(meta["categories"])
     images, rows, files = [], [], []
@@ -192,7 +216,7 @@ def load_images(spec: str, per_class: int = 200, smoke: bool = False,
     if spec.startswith("cocoml:"):
         return _load_cocoml_binary(spec, 24 if smoke else per_class, seed)
     if spec.startswith("coco:"):
-        parts = spec.split(":")
+        parts = split_spec(spec)
         cat = parts[1]
         root = parts[2] if len(parts) > 2 and parts[2] else f"data/concept_{cat}"
         if not os.path.isdir(root):
@@ -211,7 +235,7 @@ def load_images(spec: str, per_class: int = 200, smoke: bool = False,
         # by scripts/build_person_dataset.py. `coco_person` -> data/concept;
         # `coco_person:/path` -> that path. Balanced-subsampled to per_class so
         # --per-class behaves the same as the hf path.
-        parts = spec.split(":")
+        parts = split_spec(spec)
         root = parts[1] if len(parts) > 1 and parts[1] else "data/concept"
         if not os.path.isdir(root):
             raise ValueError(

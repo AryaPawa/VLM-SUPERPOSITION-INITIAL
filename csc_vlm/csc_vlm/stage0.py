@@ -79,7 +79,8 @@ def behaviour_for(dataset_spec: str) -> BehaviourSpec:
         return BehaviourSpec(f"coco_{cat.replace(' ', '_')}",
                              f"Is there a {cat} in this image? Answer yes or no.", ["yes"], ["no"])
     if s.startswith("coco:"):
-        cat = s.split(":")[1].replace("_", " ")
+        from .data import split_spec
+        cat = split_spec(s)[1].replace("_", " ")
         return BehaviourSpec(f"coco_{cat.replace(' ', '_')}",
                              f"Is there a {cat} in this image? Answer yes or no.", ["yes"], ["no"])
     if "person" in s:

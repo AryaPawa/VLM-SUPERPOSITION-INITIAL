@@ -28,7 +28,7 @@ def main():
     a = ap.parse_args()
     txt, allT = [], {}
     for path in a.results:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             R = json.load(f)
         T = drift_table(R, B=a.bootstrap)
         title = f"== {path}  model={R.get('config', {}).get('model')}  dataset={R.get('config', {}).get('dataset')}"
@@ -37,7 +37,7 @@ def main():
         txt.append(t)
         allT[path] = T
     if a.out:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             f.write("\n\n".join(txt) + "\n")
     if a.json:
         save_json(allT, a.json)

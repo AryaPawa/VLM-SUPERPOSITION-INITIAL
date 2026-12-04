@@ -169,7 +169,7 @@ def main():
                        staleness=not args.no_staleness)
     R["git"] = _git_rev()
     R["args"] = vars(args)
-    with open(os.path.join(args.out, "stage1_results.json"), "w") as f:
+    with open(os.path.join(args.out, "stage1_results.json"), "w", encoding="utf-8") as f:
         json.dump(R, f, indent=1, default=_jsonable)
     make_figure(R, os.path.join(args.out, "stage1.png"))
     print(format_stage1(R["summary"]))

@@ -60,7 +60,7 @@ def main():
         raise FileNotFoundError(f"image dir not found at {coco_images}; run with --download or pass --coco-images")
 
     print(f"Loading annotations from {coco_ann} ...")
-    with open(coco_ann) as f:
+    with open(coco_ann, encoding="utf-8") as f:
         coco = json.load(f)
     cats = sorted(coco["categories"], key=lambda c: c["id"])
     names = [c["name"] for c in cats]
@@ -97,9 +97,9 @@ def main():
         recs.append({"file": fn, "coco_id": int(iid), "labels": sorted(int(j) for j in present[iid])})
     meta = {"categories": names, "balance_category": bal, "seed": args.seed, "n": len(recs),
             "source": "COCO val2017 instances", "images": recs}
-    with open(out / "labels.json", "w") as f:
+    with open(out / "labels.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=1)
-    with open(out / "categories.json", "w") as f:
+    with open(out / "categories.json", "w", encoding="utf-8") as f:
         json.dump(names, f, indent=1)
     counts = np.zeros(len(names), int)
     for r in recs:

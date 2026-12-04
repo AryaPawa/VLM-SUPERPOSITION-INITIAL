@@ -214,7 +214,7 @@ def main():
         sp1 = report["info"]["sec_per_stage1_image"]
         print(f"    ~{sp1:.2f}s/Stage-1 image -> default Stage 1 ~ {4 * 5 * 64 * sp1 / 3600 + 4 * 5 * 144 * spf / 3600:.1f} h")
     report["hard_failures"] = hard_fail
-    with open(os.path.join(args.out, "preflight.json"), "w") as f:
+    with open(os.path.join(args.out, "preflight.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, default=str)
     print(("\nPREFLIGHT PASS" if not hard_fail else f"\nPREFLIGHT FAIL: {hard_fail}") +
           f"  (saved {args.out}/preflight.json)")

@@ -218,7 +218,7 @@ def main():
     R["git"] = _git_rev()
     R["args"] = vars(args)
     R["files"] = files
-    with open(os.path.join(args.out, "contrast_results.json"), "w") as f:
+    with open(os.path.join(args.out, "contrast_results.json"), "w", encoding="utf-8") as f:
         json.dump(R, f, indent=1, default=_jsonable)
     make_figure(R, os.path.join(args.out, "contrast.png"))
     print_summary(R)

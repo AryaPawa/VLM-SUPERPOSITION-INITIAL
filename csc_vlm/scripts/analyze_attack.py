@@ -23,7 +23,7 @@ def main():
     ap.add_argument("--json-out", action="store_true", help="also write attack_summary.json next to each file")
     a = ap.parse_args()
     for path in a.results:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             R = json.load(f)
         S = analyze_attack(R)
         S["directions"] = analyze_directions(R)

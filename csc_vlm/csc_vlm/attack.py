@@ -872,7 +872,7 @@ def _jsonable(o):
 
 def save_json(R: Dict, path: str):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(R, f, indent=1, default=_jsonable)
     os.replace(tmp, path)
 
@@ -902,7 +902,7 @@ def run_attacks(coll, *, leaf: str, keeps=DEFAULT_KEEPS, methods=DEFAULT_METHODS
                "probes": {}, "records": [], "complete": False}
     done = set()
     if out_path and resume and os.path.exists(out_path):
-        with open(out_path) as f:
+        with open(out_path, encoding="utf-8") as f:
             old = json.load(f)
         same = all(old.get(k) == R[k] for k in ("leaf", "modes", "monitor", "cfg"))
         # the probes depend on the monitor split: never merge records attacked against different splits

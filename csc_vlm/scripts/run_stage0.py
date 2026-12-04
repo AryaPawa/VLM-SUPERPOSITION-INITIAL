@@ -195,7 +195,7 @@ def main():
                        include_readout_only=not args.no_readout_only, B=args.bootstrap)
     R["git"] = _git_rev()
     R["args"] = vars(args)
-    with open(os.path.join(args.out, "stage0_results.json"), "w") as f:
+    with open(os.path.join(args.out, "stage0_results.json"), "w", encoding="utf-8") as f:
         json.dump(R, f, indent=1, default=_jsonable)
     make_figure(R, os.path.join(args.out, "stage0.png"))
     print_summary(R)

@@ -26,7 +26,7 @@ def main():
 
     # coco_person needs building (download COCO + sort) rather than a plain load.
     if args.dataset.startswith("coco_person"):
-        parts = args.dataset.split(":")
+        parts = datamod.split_spec(args.dataset)
         root = parts[1] if len(parts) > 1 and parts[1] else "data/concept"
         if not os.path.isdir(root):
             print(f"[prepare] coco_person not found at '{root}' -> building from COCO")

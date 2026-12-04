@@ -156,7 +156,7 @@ def _resolve_m3_dir(m3_id: str) -> str:
 def _shard_files(m3_dir: str) -> List[str]:
     idx = os.path.join(m3_dir, "model.safetensors.index.json")
     if os.path.exists(idx):
-        with open(idx) as f:
+        with open(idx, encoding="utf-8") as f:
             wm = json.load(f)["weight_map"]
         files = sorted(set(wm.values()))
     else:

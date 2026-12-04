@@ -171,7 +171,7 @@ def main():
     a = ap.parse_args()
     runs = []
     for p in a.results:
-        with open(p) as f:
+        with open(p, encoding="utf-8") as f:
             R = json.load(f)
         runs.append((os.path.basename(os.path.dirname(os.path.abspath(p))) or p, R))
     txt = "\n".join(table(R, n) for n, R in runs)
@@ -179,7 +179,7 @@ def main():
     txt += "\n" + g
     print(txt)
     if a.out:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             f.write(txt + "\n")
 
 

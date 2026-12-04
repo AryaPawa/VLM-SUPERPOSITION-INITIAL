@@ -318,7 +318,7 @@ def main():
     S = analyze_attack(R)
     txt = format_attack(S)
     print(txt)
-    with open(os.path.join(args.out, "attack_summary.txt"), "w") as f:
+    with open(os.path.join(args.out, "attack_summary.txt"), "w", encoding="utf-8") as f:
         f.write(txt + "\n")
     save_json(S, os.path.join(args.out, "attack_summary.json"))
     print(f"\nsaved: {out_json}, {args.out}/attack_summary.{{txt,json}}  "

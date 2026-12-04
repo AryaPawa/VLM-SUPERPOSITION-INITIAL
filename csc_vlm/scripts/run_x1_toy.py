@@ -383,7 +383,7 @@ def main():
     }
     out_json = os.path.join(os.getcwd(), "toy_x1_results.json")
     out_png = os.path.join(os.getcwd(), "toy_x1.png")
-    with open(out_json, "w") as f:
+    with open(out_json, "w", encoding="utf-8") as f:
         json.dump(R, f, indent=2, default=lambda o: float(o) if isinstance(o, np.floating) else o)
     make_figure(R, out_png)
     print_verdicts(R)

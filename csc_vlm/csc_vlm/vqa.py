@@ -18,7 +18,7 @@ Behaviour is unchanged: b = LSE(yes variants) - LSE(no variants) at the answer p
 ground-truth "yes". Each item has its own prompt  "<question>\\nAnswer the question using a single
 word or phrase."  (the LLaVA-1.5 evaluation prompt).
 
-Specs (paths must be relative, as for cocoml)
+Specs (paths may be relative or absolute, including Windows paths with a drive letter)
 ---------------------------------------------
   pope:hf[:<splits>]                    HF lmms-lab/POPE (split 'test'); <splits> = '+'-joined subset of
                                         random, popular, adversarial (default: all three)
@@ -148,7 +148,7 @@ def _load_pope_local(json_dir, image_dir, splits) -> VQAData:
         path = os.path.join(json_dir, f"coco_pope_{sp}.json")
         if not os.path.exists(path):
             raise FileNotFoundError(f"POPE file not found: {path}")
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -204,7 +204,8 @@ def _load_gqa_hf(max_items: Optional[int], seed: int, loader_kw=None) -> VQAData
 
 
 def load_vqa(spec: str, seed: int = 0, loader_kw=None) -> VQAData:
-    parts = spec.split(":")
+    from .data import split_spec
+    parts = split_spec(spec)                     # Windows drive letters stay with their path
     kind = parts[0].lower()
     if kind == "pope":
         hf = len(parts) >= 2 and parts[1] == "hf"

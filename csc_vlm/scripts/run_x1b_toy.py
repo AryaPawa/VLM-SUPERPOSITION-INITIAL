@@ -94,7 +94,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     slim = {"config": R["config"], "keeps": R["keeps"], "ranks": R["ranks"], "summary": R["summary"],
             "seeds": list(seeds), "steps": steps, "regimes": regimes}
-    with open(os.path.join(a.out, "toy_x1b_results.json"), "w") as f:
+    with open(os.path.join(a.out, "toy_x1b_results.json"), "w", encoding="utf-8") as f:
         json.dump(slim, f, indent=1, default=float)
     make_figure(R["summary"], os.path.join(a.out, "toy_x1b.png"))
     print(f"\nsaved {a.out}/toy_x1b_results.json, {a.out}/toy_x1b.png  ({time.time() - t:.0f}s)")

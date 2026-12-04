@@ -119,7 +119,7 @@ def main():
 
     # ---- load annotations ------------------------------------------------- #
     print(f"Loading annotations from {coco_ann} ...")
-    with open(coco_ann) as f:
+    with open(coco_ann, encoding="utf-8") as f:
         coco = json.load(f)
     id_to_file = {img["id"]: img["file_name"] for img in coco["images"]}
     all_image_ids = set(id_to_file.keys())

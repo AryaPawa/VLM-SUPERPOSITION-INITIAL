@@ -319,20 +319,20 @@ def main():
     ap.add_argument("--hidden", default="thr", choices=["thr", "thrq"])
     ap.add_argument("--out", default="", help="write the report here as well")
     a = ap.parse_args()
-    with open(a.vanilla) as f:
+    with open(a.vanilla, encoding="utf-8") as f:
         Rv = json.load(f)
-    with open(a.m3) as f:
+    with open(a.m3, encoding="utf-8") as f:
         Rm = json.load(f)
     txt = forward_report(Rv, Rm)
     if a.attack_vanilla and a.attack_m3:
-        with open(a.attack_vanilla) as f:
+        with open(a.attack_vanilla, encoding="utf-8") as f:
             Av = json.load(f)
-        with open(a.attack_m3) as f:
+        with open(a.attack_m3, encoding="utf-8") as f:
             Am = json.load(f)
         txt += attack_report(Av, Am, a.hidden)
     print(txt)
     if a.out:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             f.write(txt + "\n")
 
 

@@ -150,11 +150,11 @@ def main():
         sys.exit(f"COCO image dir not found: {coco}")
     avail = {p.name for p in coco.iterdir() if p.suffix.lower() == ".jpg"}
     print(f"[vg] {len(avail)} COCO images available; loading VG annotations ...", flush=True)
-    with open(vg_root / "image_data.json") as f:
+    with open(vg_root / "image_data.json", encoding="utf-8") as f:
         image_data = json.load(f)
-    with open(vg_root / "objects.json") as f:
+    with open(vg_root / "objects.json", encoding="utf-8") as f:
         objects = json.load(f)
-    with open(vg_root / "attributes.json") as f:
+    with open(vg_root / "attributes.json", encoding="utf-8") as f:
         attributes = json.load(f)
     inv = build_inventory(image_data, objects, attributes, avail, a.n_objects, a.n_attributes, a.min_images)
     beh = _norm(a.behaviour)
@@ -176,9 +176,9 @@ def main():
                      "labels": sorted(cidx[c] for c in im["concepts"])})
     meta = {"categories": cats, "balance_category": beh, "seed": a.seed, "n": len(recs),
             "source": "Visual Genome objects+attributes on COCO images", "images": recs}
-    with open(out / "labels.json", "w") as f:
+    with open(out / "labels.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=1)
-    with open(out / "categories.json", "w") as f:
+    with open(out / "categories.json", "w", encoding="utf-8") as f:
         json.dump(cats, f, indent=1)
     Y = np.zeros((len(recs), len(cats)), int)
     for i, r in enumerate(recs):

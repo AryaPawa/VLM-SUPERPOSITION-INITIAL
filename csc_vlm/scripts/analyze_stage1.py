@@ -23,7 +23,7 @@ def main():
     ap.add_argument("--r", type=int, default=0, help="monitor rank (default: 1 and r_max)")
     ap.add_argument("--bootstrap", type=int, default=2000)
     a = ap.parse_args()
-    with open(a.results) as f:
+    with open(a.results, encoding="utf-8") as f:
         R = json.load(f)
     ranks = [a.r] if a.r else sorted({1, int(R["r_max"])})
     for r in ranks:
