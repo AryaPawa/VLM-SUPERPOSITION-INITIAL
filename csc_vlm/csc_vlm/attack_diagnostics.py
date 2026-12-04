@@ -31,7 +31,7 @@ All functions are numpy-only and take the ``attack_results.json`` dict.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import numpy as np
 
@@ -39,8 +39,8 @@ from . import stats as st
 
 __all__ = ["free_star", "per_direction", "corrected_slopes", "analyze_directions", "format_directions"]
 
-HIDDEN = ("thr", "thrq")
-FLIP_MODES = ("free", "thr", "thrq", "eq")
+HIDDEN = ("thr", "thrq", "agree", "hal")
+FLIP_MODES = ("free", "thr", "thrq", "eq", "agree", "hal")
 
 
 def _ok_cost(mr: Dict) -> Optional[float]:
@@ -121,9 +121,10 @@ def per_direction(R: Dict) -> Dict:
                    "clean_fire_refit": _rate([r.get("slack0") is not None and r["slack0"] <= 0 for r in ry]),
                    "clean_fire_calib": _rate([None if r.get("slack0_q") is None else r["slack0_q"] <= 0 for r in ry]),
                    "clean_fire_frozen": _rate([r.get("slack0_frozen") is not None and r["slack0_frozen"] <= 0
-                                               for r in ry])}
+                                               for r in ry]),
+                   "clean_fire_hal": _rate([None if r.get("slack0_hal") is None else r["slack0_hal"] <= 0 for r in ry])}
             okp = [r for r in ry if r["modes"]["free"]["status"] == "ok"]
-            for key, fld in (("refit", "fires"), ("calib", "fires_q"), ("frozen", "fires_frozen")):
+            for key, fld in (("refit", "fires"), ("calib", "fires_q"), ("frozen", "fires_frozen"), ("hal", "fires_hal")):
                 fire = _rate([r["modes"]["free"].get(fld) for r in okp])
                 base = row[f"clean_fire_{key}"]["p"]
                 row[f"attack_fire_{key}"] = fire
@@ -153,7 +154,7 @@ def per_direction(R: Dict) -> Dict:
             row["free_failed_hidden_ok"] = int(sum(hid_ok_free_fail))
             row["pgd_beat"] = float(np.mean(pb)) if pb else float("nan")
             row["free_star_source"] = {s: int(sum(f["source"] == s for f in fs))
-                                       for s in ("free", "pgd", "thr", "thrq", "eq")}
+                                       for s in ("free", "pgd") + FLIP_MODES[1:]}
             blk[f"y={y}"] = row
     return out
 
@@ -225,8 +226,10 @@ def format_directions(D: Dict) -> str:
         for k, by in blk.items():
             for yk, r in by.items():
                 parts = [f"k={k:>8s} {yk} n={r['n']:2d} pre={r['prebroken']:.2f}"]
-                for tw in ("refit", "calib", "frozen"):
+                for tw in ("refit", "calib", "frozen", "hal"):
                     c, a = r[f"clean_fire_{tw}"]["p"], r[f"attack_fire_{tw}"]["p"]
+                    if not (np.isfinite(c) or np.isfinite(a)):
+                        continue
                     parts.append(f"{tw}: clean {c:.2f} atk {a:.2f} exc {r[f'excess_fire_{tw}']:+.2f}")
                 for hm in HIDDEN:
                     if f"T*_{hm}" in r:

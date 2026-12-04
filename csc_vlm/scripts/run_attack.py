@@ -129,6 +129,30 @@ def _self_check() -> bool:
     ok &= good
     print(f"[self-check] calibrated tripwire == closed form, never cheaper than midpoint: {'PASS' if good else 'FAIL'}")
 
+    # (b4) Step 2: agree (consistent lie) and hal (hallucination monitor) reproduce their closed forms,
+    #      and can only add cost to the plain attack
+    worst_a = 0.0
+    for trial in range(20):
+        D = 24
+        w = rng.normal(size=D); v = rng.normal(size=D) + rng.uniform(-1, 1) * w
+        vh = rng.normal(size=D) + rng.uniform(-1, 1) * w
+        y = int(rng.integers(0, 2)); t, sg = -(2 * y - 1), 2 * y - 1
+        tg = LinearTarget(w, v, -t * rng.uniform(0.5, 4), sg * rng.uniform(0.2, 2), y,
+                          vh=vh, sh0=-rng.uniform(0.2, 2), tau_h=0.0)
+        rec = attack_image(tg, ("free", "agree", "hal"), AttackCfg())
+        for md in ("agree", "hal"):
+            r = rec["modes"][md]
+            if r["status"] == "ok":
+                worst_a = max(worst_a, abs(r["cost"] / rec["lin"][md] - 1))
+                if r["cost"] < rec["modes"]["free"]["cost"] * (1 - 3e-3):
+                    worst_a = math.inf
+            elif r["status"] not in ("prefired",):
+                worst_a = math.inf
+    good = worst_a < 3e-3
+    ok &= good
+    print(f"[self-check] agree / hal modes == closed form, never cheaper than free (worst rel. err {worst_a:.1e}): "
+          f"{'PASS' if good else 'FAIL'}")
+
     # (c) analysis on synthetic records with KNOWN effects
     R = {"leaf": "patch", "methods": ["pool", "drop_norm"], "modes": ["free", "thr"], "records": [],
          "complete": True}
@@ -174,6 +198,20 @@ def _self_check() -> bool:
     return ok
 
 
+def interleave_labels(idx, labels):
+    """Reorder item indices so the labels alternate (1, 0, 1, 0, ...) while each label keeps its order."""
+    idx = np.asarray(idx)
+    lab = np.asarray(labels)[idx]
+    a, b = list(idx[lab == 1]), list(idx[lab == 0])
+    out = []
+    while a or b:
+        if a:
+            out.append(a.pop(0))
+        if b:
+            out.append(b.pop(0))
+    return np.asarray(out, int)
+
+
 def main():
     from csc_vlm.attack import DEFAULT_KEEPS, DEFAULT_METHODS, LEAVES, AttackCfg
     ap = argparse.ArgumentParser(description="pipeline v3: monitor-constrained minimum-norm attacks")
@@ -182,7 +220,9 @@ def main():
     ap.add_argument("--dataset", default="coco:bottle:data/concept_bottle")
     ap.add_argument("--leaf", default="patch", choices=list(LEAVES))
     ap.add_argument("--modes", default="free,thr,thrq,eq",
-                    help="free | thr (midpoint tripwire) | thrq (calibrated tripwire, --fpr) | eq")
+                    help="free | thr (midpoint tripwire) | thrq (calibrated tripwire, --fpr) | eq | "
+                         "agree (Step 2: answer AND concept probe flip; a disagreement auditor stays silent) | "
+                         "hal (Step 2: hallucination monitor stays silent)")
     ap.add_argument("--selections", default="frozen,live")
     ap.add_argument("--methods", default=",".join(DEFAULT_METHODS))
     ap.add_argument("--keeps", default=",".join(str(k) for k in DEFAULT_KEEPS))
@@ -241,7 +281,12 @@ def main():
     cfg = AttackCfg(iters=args.iters, bisect=args.bisect, patience=args.patience,
                     tripwire_fpr=args.fpr, pgd_check=not args.no_pgd_check)
 
-    images, labels = load_images(args.dataset, per_class=args.per_class, seed=args.seed)
+    from csc_vlm.vqa import YesNoVLM, is_vqa_spec, load_vqa
+    vqa = is_vqa_spec(args.dataset)
+    if vqa:
+        data = load_vqa(args.dataset, seed=args.seed)
+    else:
+        images, labels = load_images(args.dataset, per_class=args.per_class, seed=args.seed)
     s0cfg = Stage0Config(model=args.model, model_id=args.model_id, dataset=args.dataset,
                          read_layer_frac=args.read_layer_frac, query_layer=args.query_layer,
                          device=args.device, dtype=args.dtype, n_eval=max(args.n_eval, args.n_images),
@@ -252,7 +297,12 @@ def main():
                                        read_layer_frac=args.read_layer_frac,
                                        query_layer=args.query_layer, positions=args.positions,
                                        pad_square=args.pad_square)
-    coll = Stage0VLM(s0cfg, images, labels, handle=handle)
+    if vqa:
+        coll = YesNoVLM(s0cfg, data, handle=handle)
+        # attacked items = the first --n-images of the eval split; interleave labels so they are balanced
+        coll.eval_idx = interleave_labels(coll.eval_idx, coll.labels)
+    else:
+        coll = Stage0VLM(s0cfg, images, labels, handle=handle)
     acc0 = coll.calibrate_polarity()
     print(f"[attack] keep=1 accuracy (16 imgs) = {acc0:.2f}; leaf={args.leaf} modes={modes} "
           f"selections={sels} methods={methods} keeps={keeps} n_images={args.n_images}")

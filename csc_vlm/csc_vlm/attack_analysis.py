@@ -52,6 +52,7 @@ from . import stats as st
 __all__ = ["rows_of", "analyze_attack", "format_attack", "spearman", "wilson"]
 
 SPEARMAN_MIN = 0.5
+HIDDEN = ("thr", "thrq", "agree", "hal")       # every monitor-constrained mode (Step 2 adds agree, hal)
 MIN_N_SPEARMAN = 8
 SLOPE_EQUIV = 0.10
 
@@ -126,7 +127,8 @@ def rows_of(R: Dict) -> List[Dict]:
                         "lin": (r.get("lin") or {}).get(mode),
                         "fires": mr.get("fires"), "fires_frozen": mr.get("fires_frozen"),
                         "jac": mr.get("kept_jaccard"), "margin0": r.get("margin0"),
-                        "fires_q": mr.get("fires_q"), "converged": mr.get("converged"),
+                        "fires_q": mr.get("fires_q"), "fires_hal": mr.get("fires_hal"),
+                        "converged": mr.get("converged"),
                         "iters": mr.get("iters_run"), "pgd_beat": mr.get("pgd_beat"),
                         "blocked": r.get("blocked_grad_frac")})
     return out
@@ -201,7 +203,7 @@ def _cost_block(rows, m, sel, modes, keeps, budgets) -> Dict:
                                                         for r in v])),
                          "success_at": {f"{q}": float(np.mean(eff <= b)) for q, b in budgets.items()}}
             row["ak"] = float(np.median([r["ak"] for r in v]))
-        for hm in ("thr", "thrq"):
+        for hm in HIDDEN:
             if {"free", hm} <= set(modes):
                 T = _ratio_rows(rows, m, sel, k, hm)
                 if T:
@@ -231,7 +233,7 @@ def _cost_block(rows, m, sel, modes, keeps, budgets) -> Dict:
                     res["by_direction"].setdefault(f"y={yv}", {})[f"log_{mode}"] = st.paired_slope(
                         np.log([r["ak"] for r in vy]), np.log([r["cost"] for r in vy]),
                         [r["image"] for r in vy])
-    for hm in ("thr", "thrq"):
+    for hm in HIDDEN:
         if {"free", hm} <= set(modes):
             dec = _decomposition(rows, m, sel, hm)
             if dec:
@@ -286,7 +288,9 @@ def _incidental(rows, m, sel, keeps) -> Dict:
                     "refit": wilson(sum(bool(r["fires"]) for r in vk), len(vk)),
                     "refit_q": wilson(sum(bool(r["fires_q"]) for r in vk if r["fires_q"] is not None),
                                       sum(r["fires_q"] is not None for r in vk)),
-                    "frozen": wilson(sum(bool(r["fires_frozen"]) for r in vk), len(vk))})
+                    "frozen": wilson(sum(bool(r["fires_frozen"]) for r in vk), len(vk)),
+                    "hal": wilson(sum(bool(r["fires_hal"]) for r in vk if r["fires_hal"] is not None),
+                                  sum(r["fires_hal"] is not None for r in vk))})
     out = {"per_keep": per}
     if len(keeps) > 1:
         k1, kmin = max(keeps), min(keeps)
@@ -335,7 +339,7 @@ def _steering(rows, m, modes, keeps, budgets) -> Dict:
                          "jaccard_live_median": float(np.median([lv[i]["jac"] for i in common
                                                                  if lv[i]["jac"] is not None]))
                          if any(lv[i]["jac"] is not None for i in common) else float("nan")}
-        for hm in ("thr", "thrq"):
+        for hm in HIDDEN:
             if hm in logs and "free" in logs:
                 com = sorted(set(logs[hm]) & set(logs["free"]))
                 blk[f"R2_index_{hm}"] = _boot_mean([logs[hm][i] - logs["free"][i] for i in com])
@@ -422,9 +426,9 @@ def format_attack(S: Dict) -> str:
                 if mode in row:
                     q = row[mode]
                     parts.append(f"{mode}: med={q['median']:.3g} pre={q['prebroken']:.2f} fail={q['failed']:.2f}"
-                                 + (f" fired={q['prefired']:.2f}" if mode in ("thr", "thrq") else "")
+                                 + (f" fired={q['prefired']:.2f}" if mode in HIDDEN else "")
                                  + " P(<=q50)=" + f"{q['success_at'].get('q50', float('nan')):.2f}")
-            for hm in ("thr", "thrq"):
+            for hm in HIDDEN:
                 if f"T_{hm}" in row:
                     q = row[f"T_{hm}"]
                     parts.append(f"T_{hm}={q['median']:.3f}(n={q['n']}, binds:{q['binding']:.2f}, T<1:{q['below_1']:.2f})")
@@ -433,7 +437,7 @@ def format_attack(S: Dict) -> str:
             L.append("    " + " | ".join(parts))
         sl = c["slopes"]
         L.append("    slopes: " + "  ".join(f"{k}={_fs(v)}" for k, v in sl.items()))
-        for hm in ("thr", "thrq"):
+        for hm in HIDDEN:
             if f"decomposition_{hm}" in c:
                 d = c[f"decomposition_{hm}"]
                 L.append(f"    exact split: log OC_{hm} {_fs(d['log_oc'])} = log OC_free {_fs(d['log_free'])} "
@@ -461,7 +465,7 @@ def format_attack(S: Dict) -> str:
                         L.append(f"      {mode}: selection changed in {b[mode]['frac_selection_changed']:.2f} of pairs;"
                                  f" changed {_fm(b[mode]['log_ratio_selection_changed'])}"
                                  f" vs unchanged (noise floor) {_fm(b[mode]['log_ratio_selection_same'])}")
-                for hm in ("thr", "thrq"):
+                for hm in HIDDEN:
                     if f"R2_index_{hm}" in b:
                         L.append(f"      R2 index {hm} (steering helps the HIDDEN attack beyond the plain one): "
                                  f"{_fm(b[f'R2_index_{hm}'])}")

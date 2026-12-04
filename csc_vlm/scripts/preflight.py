@@ -88,10 +88,18 @@ def main():
           f"{'  (MULTI-DEVICE)' if lay['multi_device'] else ''}")
 
     per_class = max(2, (args.n + 1) // 2)
-    images, labels = load_images(args.dataset, per_class=per_class, seed=args.seed)
     beh = behaviour_for(args.dataset)
-    cfg = Stage0Config(model=args.model, dataset=args.dataset, n_eval=len(images) - 2, n_monitor=2)
-    s0 = Stage0VLM(cfg, images, labels, handle=h)
+    from csc_vlm.vqa import YesNoVLM, is_vqa_spec, load_vqa, subset_items
+    if is_vqa_spec(args.dataset):            # Step 2: per-item yes/no questions (POPE / GQA)
+        data = subset_items(load_vqa(args.dataset, seed=args.seed), max(4, args.n))
+        labels = data.labels
+        cfg = Stage0Config(model=args.model, dataset=args.dataset, n_eval=0, n_monitor=2)
+        s0 = YesNoVLM(cfg, data, handle=h)
+        images = [data.images[i] for i in range(len(data))]
+    else:
+        images, labels = load_images(args.dataset, per_class=per_class, seed=args.seed)
+        cfg = Stage0Config(model=args.model, dataset=args.dataset, n_eval=len(images) - 2, n_monitor=2)
+        s0 = Stage0VLM(cfg, images, labels, handle=h)
     tok = h.tokenizer
 
     print("[2] visual span / grid ...")

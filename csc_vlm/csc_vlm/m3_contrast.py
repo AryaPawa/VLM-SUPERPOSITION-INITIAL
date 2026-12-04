@@ -40,14 +40,16 @@ import numpy as np
 
 from . import stats as st
 from .capacity import capacity, eligible_categories, token_d_eff
+from .packing import TokenProjector, concept_geometry
 from .stage0 import Stage0Config, Stage0VLM, keep_metrics, participation_ratio
 
 __all__ = ["ContrastVLM", "run_contrast", "summarize_contrast", "CONTRAST_KEEPS", "CONTRAST_METHODS",
-           "CAP_REPS", "MockContrast"]
+           "CAP_REPS", "GEOM_REPS", "MockContrast"]
 
 CONTRAST_KEEPS = (1.0, 0.25, 0.0625, 0.015625)        # M3 scales 576 / 144 / 36 / 9 on a 24x24 grid
 CONTRAST_METHODS = ("pool", "drop_random")            # learned operator + the unlearned-selection null
 CAP_REPS = ("inp_mean", "span", "last")
+GEOM_REPS = ("inp_blk", "read_blk", "span", "last")    # Step 2: concept-subspace overlap (packing)
 
 
 class ContrastVLM(Stage0VLM):
@@ -55,18 +57,21 @@ class ContrastVLM(Stage0VLM):
 
     def __init__(self, cfg: Stage0Config, images: List, labels: np.ndarray, Y: np.ndarray,
                  categories: Sequence[str], handle=None, pos_ids=None, neg_ids=None,
-                 n_tok_sample: int = 16):
+                 n_tok_sample: int = 16, block_proj: int = 0):
         super().__init__(cfg, images, labels, handle=handle, pos_ids=pos_ids, neg_ids=neg_ids)
         self.Y = np.asarray(Y).astype(int)
         if self.Y.shape[0] != len(images):
             raise ValueError("Y must have one row per image")
         self.categories = list(categories)
         self.n_tok_sample = int(n_tok_sample)
+        # Step 2: random-projected, position-ordered carrier blocks for the packing geometry
+        self.block_proj = int(block_proj)
+        self._proj = None
 
     def describe(self) -> Dict:
         d = super().describe()
         d.update({"kind": "m3-contrast-v3.3", "n_categories": len(self.categories),
-                  "n_tok_sample": self.n_tok_sample})
+                  "n_tok_sample": self.n_tok_sample, "block_proj": self.block_proj})
         return d
 
     def one(self, i: int, method: str, keep: float) -> Dict:
@@ -93,7 +98,13 @@ class ContrastVLM(Stage0VLM):
         rec["inp_pr"] = participation_ratio(car)
         rng = np.random.default_rng([int(i), int(round(1e6 * keep)), 11])
         rec["inp_tok"] = self._sample_rows(car, rng)
-        rec["read_tok"] = self._sample_rows(rec.pop("_blk"), rng)
+        blk = rec.pop("_blk")
+        rec["read_tok"] = self._sample_rows(blk, rng)
+        if self.block_proj > 0:
+            if self._proj is None:
+                self._proj = TokenProjector(car.shape[1], self.block_proj, seed=1234)
+            rec["inp_blk"] = self._proj(car)          # LM-input carriers, in plan order
+            rec["read_blk"] = self._proj(blk)         # read-layer carrier rows, same projection
         return rec
 
     def _sample_rows(self, M: np.ndarray, rng) -> np.ndarray:
@@ -171,6 +182,16 @@ def run_contrast(coll, keeps=CONTRAST_KEEPS, methods=CONTRAST_METHODS, *, lam: f
             row["rho_hat_inp"] = (row["cap_inp_mean_n"] / (N * row["tok_d_eff_inp"])
                                   if N and np.isfinite(N) and row["tok_d_eff_inp"] > 0 else float("nan"))
             R["capacity"][method][f"{keep:g}"] = caps
+            if "inp_blk" in ev:                           # Step 2: packing geometry
+                R.setdefault("geometry", {}).setdefault(method, {})[f"{keep:g}"] = {
+                    rep: concept_geometry(mon[rep][mok], Y_mon, ev[rep][ok], Y_ev, elig, thr=cap_thr,
+                                          names=list(coll.categories))
+                    for rep in GEOM_REPS if rep in ev}
+                g = R["geometry"][method][f"{keep:g}"]
+                for rep in g:
+                    row[f"geo_{rep}_interference"] = g[rep]["interference"]
+                    row[f"geo_{rep}_packing_ratio"] = g[rep]["packing_ratio"]
+                    row[f"geo_{rep}_n_decodable"] = g[rep]["n_decodable"]
             rows.append(row)
             per.append({"keep": keep, "ids": ev["ids"].tolist(), "margin": ev["margin"].tolist(),
                         "actual_keep": ev["actual_keep"].tolist(), "correct": ev["correct"].tolist(),
@@ -260,7 +281,10 @@ class MockContrast:
         take = min(k, s)
         inp_tok[:, :take] = inp_mean[:, None, :] + rng.standard_normal((n, take, self.d))
         margin = 1.5 * sig * (2 * Y[:, 0] - 1) - (0 if self.learned else 0.6 * (1 - keep)) + 0.4 * rng.standard_normal(n)
-        return {"last": last, "span": last.copy(), "inp_mean": inp_mean, "inp_tok": inp_tok,
+        extra = {}
+        if getattr(self, "with_blocks", False):
+            extra = {"inp_blk": np.repeat(inp_mean, 2, axis=1), "read_blk": np.repeat(last, 2, axis=1)}
+        return {**extra, "last": last, "span": last.copy(), "inp_mean": inp_mean, "inp_tok": inp_tok,
                 "read_tok": inp_tok.copy(), "margin": margin, "inp_pr": np.full(n, min(k, 20) * 0.9),
                 "correct": ((margin > 0) == (Y[:, 0] == 1)).astype(int), "y": Y[:, 0],
                 "ok": np.ones(n, bool), "ids": np.asarray(idx), "n_carriers": np.full(n, k, float),

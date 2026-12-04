@@ -296,3 +296,27 @@ tests/    smoke_test.py test_pipeline_v2.py test_attack.py tiny_models.py
 grid-search over S = β/(Γ_r·‖a‖). Do not use its verdicts as evidence: the
 behaviour sits inside the monitor, and Γ comes from a 24-sample covariance in
 d = 4096. Kept so the RUN 1–8 diagnosis stays reproducible.
+
+## Steps 1–2 (Dec 2026): corrected analysis, real yes/no benchmarks, agree / hal monitors, packing geometry
+
+Plan and results: `claude/step1-results-and-plan-2026-12-04.md`, theory: `docs/theory-subspace-2026-12-04.md`.
+
+* **Step 1 (analysis only).** `attack_diagnostics.py` (direction split, clean false-alarm baselines,
+  OC_free* = min over every verified flip so T* ≥ 1), `drift.py` + `scripts/analyze_drift.py` (decision point
+  d* on the probe axis, refit and frozen coordinates; one-sided disagreement; off-axis statistics),
+  `run_attack.py --n-eval` (monitor split independent of `--n-images`), invalid G-PACK flagged.
+* **Step 2 (CPU-tested).**
+  * `vqa.py`: POPE (`pope:hf[:random+popular+adversarial]`, or local POPE json + COCO val2014) and GQA yes/no
+    (`gqa:hf[:max_items]`), per-item prompts, eval / monitor split **by image**; `YesNoVLM` collector.
+    `scripts/prepare_vqa_data.py` caches the datasets for offline compute nodes.
+  * `readout.py` + `scripts/run_vqa_forward.py` + `scripts/analyze_vqa_forward.py`: forward-only readout per
+    (method, keep) and stratum — answer vs concept-probe AUROC, one-sided disagreement, d* (OLS + model-free,
+    refit + frozen axes, paired drift), hallucination monitor (HALP-style LDA probe) vs the confidence baseline;
+    pre-registered Step-3 gates G3-a … G3-e.
+  * Attack modes `agree` (answer AND concept probe flip: a disagreement auditor stays silent) and `hal`
+    (hallucination monitor stays silent; `fit_hal_probe`), with closed-form self-checks.
+  * `packing.py`: concept-subspace overlap on random-projected, position-ordered carrier blocks
+    (`run_m3_contrast.py --block-proj 128`), interference / effective rank / label-overlap baseline,
+    M3 − vanilla contrast (G-PACK v2 in `analyze_m3_contrast.py`); `scripts/build_vg_inventory.py` builds a
+    Visual Genome object + attribute inventory on the COCO images already downloaded.
+  * `scripts/run_vqa.slurm`: the Step-3 forward job (POPE × 3 models, VG packing × 2, GQA × 3; `PILOT=1`).

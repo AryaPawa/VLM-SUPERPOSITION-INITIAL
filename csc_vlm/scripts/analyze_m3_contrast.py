@@ -38,7 +38,8 @@ utf8_stdio()
 from csc_vlm import stats as st  # noqa: E402
 from csc_vlm.attack_analysis import rows_of  # noqa: E402
 from csc_vlm.attack_diagnostics import free_star  # noqa: E402
-from csc_vlm.m3_contrast import CAP_REPS  # noqa: E402
+from csc_vlm.m3_contrast import CAP_REPS, GEOM_REPS  # noqa: E402
+from csc_vlm.packing import geometry_contrast  # noqa: E402
 
 
 def _row(R, m, keep):
@@ -163,11 +164,52 @@ def forward_report(Rv, Rm):
                 L.append(f" M3 internal control at keep={k_min:g}: pool cap(inp) {rp['cap_inp_mean_mean']:.3f} vs "
                          f"drop_random {rd['cap_inp_mean_mean']:.3f}; acc {rp['accuracy']:.3f} vs {rd['accuracy']:.3f} "
                          f"(M3 learned POOLED inputs; a gap here says the advantage is the learned operator, not the budget)")
+    L.extend(geometry_report(Rv, Rm))
     L.append("\n R1 / bias (paired log|margin| slopes; beta>0 = margin falls):")
     for m in methods:
         L.append("   van " + st.describe_slope(m, Rv["summary"]["logmargin_slope"][m], "margin falls", "margin rises"))
         L.append("   m3  " + st.describe_slope(m, Rm["summary"]["logmargin_slope"][m], "margin falls", "margin rises"))
     return "\n".join(L)
+
+
+def geometry_report(Rv, Rm):
+    """Step-2 packing geometry. G-PACK v2 (pre-registered 2026-12-04, replaces the invalid inp_mean test):
+    on the LM-input carrier BLOCK under pool, the M3 - vanilla change of concept interference
+    [iota(k) - iota(1)] has a bootstrap CI (over concepts) above 0 at keeps 1/16 AND 1/64."""
+    L = []
+    gv, gm = Rv.get("geometry"), Rm.get("geometry")
+    if not gv or not gm:
+        return ["\n packing geometry: not in these runs (run_m3_contrast.py --block-proj > 0, Step-2 code)"]
+    L.append("\n PACKING GEOMETRY (Step 2): interference = mean |Mahalanobis cos| among decodable concepts; "
+             "ratio = effective rank / n_decodable (1 = orthogonal)")
+    verdict = {}
+    for m in [x for x in gv if x in gm]:
+        ks = [k for k in gv[m] if k in gm[m]]
+        for rep in GEOM_REPS:
+            if rep not in gv[m][ks[0]] or rep not in gm[m][ks[0]]:
+                continue
+            line = []
+            for k in ks:
+                a, b = gv[m][k][rep], gm[m][k][rep]
+                line.append(f"k={k}: van n={a['n_decodable']} i={a['interference']:.3f} r={a['packing_ratio']:.2f} | "
+                            f"m3 n={b['n_decodable']} i={b['interference']:.3f} r={b['packing_ratio']:.2f}")
+            L.append(f"   [{m} {rep:8s}] " + "  ||  ".join(line))
+            k1 = next((k for k in ks if abs(float(k) - 1) < 1e-9), None)
+            for k in ks:
+                if k == k1 or k1 is None:
+                    continue
+                gc = geometry_contrast(gv[m][k1][rep], gv[m][k][rep], gm[m][k1][rep], gm[m][k][rep])
+                L.append(f"      M3 - vanilla interference change @k={k}: {gc['est']:+.3f} [{gc['lo']:+.3f},{gc['hi']:+.3f}] "
+                         f"(m3 {gc.get('m3_change', float('nan')):+.3f} vs van {gc.get('van_change', float('nan')):+.3f}; "
+                         f"{gc['n_concepts']} concepts)")
+                if m == "pool" and rep == "inp_blk" and float(k) <= 0.0625 + 1e-9:
+                    verdict[k] = np.isfinite(gc["lo"]) and gc["lo"] > 0
+    if verdict:
+        ok = all(verdict.values())
+        L.append(f"\n G-PACK v2 (pool, LM-input carrier block, keeps {', '.join(verdict)}): "
+                 + ("PASS -- learned compression packs concepts into shared directions beyond the frozen model"
+                    if ok else "FAIL / not shown -- no learned-packing signature in the carrier block"))
+    return L
 
 
 # --------------------------------------------------------------------------- #

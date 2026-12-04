@@ -38,7 +38,7 @@ Drift CIs are paired bootstraps over images (the same images at every keep).
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import numpy as np
 

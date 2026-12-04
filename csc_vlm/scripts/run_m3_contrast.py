@@ -77,6 +77,13 @@ def print_summary(R):
                   f"[{r['cap_inp_mean_lo']:.3f},{r['cap_inp_mean_hi']:.3f}] {r['cap_inp_mean_mean_frozen']:.3f} | "
                   f"{r['cap_span_mean']:.3f}     {r['cap_last_mean']:.3f}    | {r['inp_pr']:5.1f} "
                   f"{r['tok_d_eff_inp']:6.1f}  {r['feff_per_carrier_inp']:.3f} {r['rho_hat_inp']:.2e}")
+    if "geometry" in R:
+        print("\n packing geometry (decodable concepts; interference = mean |Mahalanobis cos|, ratio = eff. rank / n):")
+        for m, gk in R["geometry"].items():
+            for k, g in gk.items():
+                print(f"   [{m} keep={k}] " + "  ".join(
+                    f"{rep}: n={v['n_decodable']} interf={v['interference']:.3f} ratio={v['packing_ratio']:.2f}"
+                    for rep, v in g.items()))
     S = R["summary"]
     print("\n" + "-" * 110)
     for m, d in S["logmargin_slope"].items():
@@ -168,6 +175,9 @@ def main():
     ap.add_argument("--cap-min-pos", type=int, default=8)
     ap.add_argument("--cap-probe", default="lda", choices=["lda", "ridge"])
     ap.add_argument("--n-tok-sample", type=int, default=16)
+    ap.add_argument("--block-proj", type=int, default=128,
+                    help="Step 2: per-token random projection width for the carrier-block packing geometry "
+                         "(0 = off). Memory ~ n_images * k * p * 8 bytes per representation and cell")
     ap.add_argument("--bootstrap", type=int, default=300)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--self-check", action="store_true")
@@ -199,7 +209,8 @@ def main():
                                        single_device=not args.multi_gpu, read_layer_frac=args.read_layer_frac,
                                        query_layer=args.query_layer, positions=args.positions,
                                        pad_square=not args.no_pad_square)
-    coll = ContrastVLM(cfg, images, labels, Y, cats, handle=handle, n_tok_sample=args.n_tok_sample)
+    coll = ContrastVLM(cfg, images, labels, Y, cats, handle=handle, n_tok_sample=args.n_tok_sample,
+                       block_proj=args.block_proj)
     acc0 = coll.calibrate_polarity()
     print(f"[contrast] keep=1 accuracy (16 imgs) = {acc0:.2f}; pos ids {coll.pos_ids} neg ids {coll.neg_ids}")
     R = run_contrast(coll, keeps=keeps, methods=methods, B=args.bootstrap, cap_thr=args.cap_thr,

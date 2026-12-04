@@ -69,6 +69,10 @@ BEHAVIOURS: Dict[str, BehaviourSpec] = {
 
 def behaviour_for(dataset_spec: str) -> BehaviourSpec:
     s = (dataset_spec or "").lower()
+    if s.startswith(("pope:", "gqa:")):
+        # Step 2: per-item yes/no questions (csc_vlm.vqa); ``prompt`` is the template
+        from .vqa import VQA_PROMPT
+        return BehaviourSpec("vqa_yesno", VQA_PROMPT, ["yes"], ["no"])
     if s.startswith("cocoml:"):
         from .data import parse_cocoml_spec
         cat = parse_cocoml_spec(s)[1]
