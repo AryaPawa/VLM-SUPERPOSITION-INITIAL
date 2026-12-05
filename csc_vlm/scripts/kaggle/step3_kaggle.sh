@@ -9,6 +9,8 @@
 #   !bash scripts/kaggle/step3_kaggle.sh full-b   # full Qwen-3B: POPE | GQA (~3.5-5 h)          [after pilot review]
 #   !bash scripts/kaggle/step3_kaggle.sh status   # last lines of every task log
 #   !bash scripts/kaggle/step3_kaggle.sh setup-vg / vg-pilot / vg   # the VG packing part on its own (optional)
+#   !bash scripts/kaggle/step3_kaggle.sh task <llava|llava-m3|qwen-3b> <pope|gqa|vg> [pilot]   # rerun ONE task
+#   (Do not 'git pull' while a run is going: bash reads this script while it runs.)
 #
 # The Visual Genome packing test is OPTIONAL: it feeds G-PACK v2 only, not the Step-3 gates (G3-a..e) that
 # decide Step 4. If the VG inventory cannot be built, setup warns and continues, and the VG tasks are skipped.
@@ -229,6 +231,17 @@ vg|vg-pilot)
   retry_failed; RC=$?
   say "VG FINISHED in $(( (SECONDS - T0) / 60 )) min (exit $RC) -> pack"
   exit $RC
+  ;;
+
+task)
+  need_setup; M=${2:?model}; K=${3:?pope|gqa|vg}; P=0; [ "${4:-}" == "pilot" ] && P=1
+  case "$K" in
+    pope) vqa 0 "$M" pope:hf pope $P "$DT" 0 ;;
+    gqa)  vqa 0 "$M" gqa:hf:4000 gqa $P "$DT" 0 ;;
+    vg)   vg 0 "$M" $P "$DT" 0 ;;
+    *) echo "unknown task kind $K"; exit 1 ;;
+  esac
+  retry_failed; exit $?
   ;;
 
 status)

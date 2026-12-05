@@ -150,3 +150,26 @@ def test_assert_on_gpus_catches_offload():
     with pytest.raises(ModelOffloadedError, match="b.weight"):
         assert_on_gpus(M(meta=True))
     assert_on_gpus(M())                          # no device map at all (single device / CPU): fine
+
+
+def test_preflight_end_to_end_on_tiny_model(fake_hub, monkeypatch, tmp_path):
+    """Run scripts/preflight.py main() on POPE (fake hub) with the tiny CPU LLaVA. The tiny model is
+    random, so accuracy may fail; what is tested is that the whole script runs and that the accuracy
+    sample spans >= 6 images and all 3 POPE splits (Kaggle 2026-12-05: 12 adversarial items, 2 images)."""
+    import json as _json
+    from tiny_models import tiny_llava
+    import preflight
+    from csc_vlm import vlm
+    monkeypatch.setattr(vlm.VLMHandle, "from_pretrained", classmethod(lambda cls, *a, **k: tiny_llava()))
+    out = tmp_path / "pf"
+    monkeypatch.setattr(sys, "argv", ["preflight.py", "--model", "llava", "--dataset", "pope:hf", "--device", "cpu",
+                                      "--dtype", "float32", "--out", str(out)])
+    try:
+        preflight.main()
+    except SystemExit:
+        pass
+    rep = _json.loads((out / "preflight.json").read_text(encoding="utf-8"))
+    by = rep["info"]["accuracy_by_group"]
+    assert set(by) == set(SPLITS)
+    assert sum(int(v.split("n=")[1].rstrip(")")) for v in by.values()) == 36
+    assert "accuracy_keep1" in rep["checks"] and "36 items" in rep["checks"]["accuracy_keep1"]["detail"]

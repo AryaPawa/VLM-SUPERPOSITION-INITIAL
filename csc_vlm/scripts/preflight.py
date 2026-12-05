@@ -91,8 +91,10 @@ def main():
     beh = behaviour_for(args.dataset)
     from csc_vlm.vqa import YesNoVLM, is_vqa_spec, load_vqa, subset_items
     if is_vqa_spec(args.dataset):            # Step 2: per-item yes/no questions (POPE / GQA)
-        data = subset_items(load_vqa(args.dataset, seed=args.seed), max(4, args.n), seed=args.seed,
-                            min_images=3)
+        # >= 6 whole images (POPE: 18 questions each, all 3 splits) so the accuracy check below is
+        # not decided by one or two hard images of one split
+        data = subset_items(load_vqa(args.dataset, seed=args.seed), max(36, args.n), seed=args.seed,
+                            min_images=6)
         labels = data.labels
         cfg = Stage0Config(model=args.model, dataset=args.dataset, n_eval=0, n_monitor=2)
         s0 = YesNoVLM(cfg, data, handle=h)
@@ -118,8 +120,13 @@ def main():
     print(f"    prompt: {beh.prompt!r}")
     print(f"    pos {beh.pos_words} -> {report['info']['pos_ids']}")
     print(f"    neg {beh.neg_words} -> {report['info']['neg_ids']}")
-    in_top, accs, times = 0, [], []
-    for i in range(min(len(images), args.n)):
+    in_top, accs, times, mgs = 0, [], [], []
+    if is_vqa_spec(args.dataset):            # random items across images and splits (POPE is stored split by split)
+        n_acc = min(len(images), max(args.n, 36))
+        acc_idx = sorted(np.random.default_rng(args.seed).choice(len(images), n_acc, replace=False).tolist())
+    else:
+        acc_idx = list(range(min(len(images), args.n)))
+    for k, i in enumerate(acc_idx):
         inp = s0.inputs(i)
         t = time.time()
         o = h.compressed_run(inp, "none", 1.0)
@@ -129,15 +136,22 @@ def main():
         in_top += int(any(t_ in s0.pos_ids + s0.neg_ids for t_ in top))
         mg = s0.margin_of(lg)
         accs.append(int((mg > 0) == (int(labels[i]) == 1)))
-        if i < 4:
-            print(f"    img{i} label={int(labels[i])} margin={mg:+.2f} top5={dec(top)}")
+        mgs.append(mg)
+        if k < 4:
+            print(f"    item{i} label={int(labels[i])} margin={mg:+.2f} top5={dec(top)}")
     acc = float(np.mean(accs))
+    if is_vqa_spec(args.dataset):
+        grp = np.asarray(data.groups)[acc_idx]
+        by = {g: f"{np.mean(np.asarray(accs)[grp == g]):.2f} (n={int((grp == g).sum())})" for g in sorted(set(grp))}
+        report["info"]["accuracy_by_group"] = by
+        print(f"    accuracy by split/type: {by};  'yes' labels {np.mean(labels[acc_idx]):.2f}, "
+              f"answered 'yes' {np.mean(np.asarray(mgs) > 0):.2f}")
     check("logits_finite", bool(torch.isfinite(lg).all()), "uncompressed logits finite")
     check("answer_in_top5", in_top >= 0.75 * len(accs),
           f"an answer token is in the top-5 next tokens on {in_top}/{len(accs)} images "
           "(if low: the model answers with other words -- edit BEHAVIOURS prompt/words)", hard=False)
     check("accuracy_keep1", acc >= 0.6,
-          f"accuracy={acc:.2f} on {len(accs)} images "
+          f"accuracy={acc:.2f} on {len(accs)} {'items' if is_vqa_spec(args.dataset) else 'images'} "
           f"({'POLARITY REVERSED: fix BEHAVIOURS' if acc <= 0.4 else 'ok' if acc >= 0.6 else 'near chance'})")
     report["info"]["sec_per_forward"] = float(np.median(times))
 
