@@ -113,3 +113,40 @@ def test_prepare_vqa_data_check(fake_hub, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert e.value.code == 0, out
     assert "[ok] pope:hf: 60 yes/no items on 10 images" in out and "[ok] gqa:hf:200" in out
+
+
+def test_preflight_subset_has_enough_images(fake_hub):
+    """Kaggle pilot 2026-12-05: preflight took max(4, n=8) items -> ONE POPE image (18 items) -> empty
+    eval/monitor split. subset_items now also requires min_images."""
+    from csc_vlm.vqa import load_vqa, split_by_image, subset_items
+    d = load_vqa("pope:hf")                     # 6 items per image here (2 per split); real POPE has 18
+    one = subset_items(d, 4, seed=0, min_images=1)
+    assert len(set(one.image_ids)) == 1         # the failing case, reproduced
+    with pytest.raises(ValueError, match="empty split"):
+        split_by_image(one.image_ids, 0, 2, 0)
+    s = subset_items(d, 4, seed=0, min_images=3)  # what preflight now asks for
+    assert len(set(s.image_ids)) == 3 and set(s.groups) == set(SPLITS)
+    ev, mon = split_by_image(s.image_ids, 0, 2, 0)   # preflight's Stage0Config(n_eval=0, n_monitor=2)
+    assert len(ev) > 0 and len(mon) > 0
+
+
+def test_assert_on_gpus_catches_offload():
+    """device_map='auto' on a 15 GB T4 left part of LLaVA on CPU (meta params) -> M3 copy crashed."""
+    import torch
+    from csc_vlm.vlm import ModelOffloadedError, assert_on_gpus
+
+    class M(torch.nn.Module):
+        def __init__(self, meta=False):
+            super().__init__()
+            self.a = torch.nn.Linear(2, 2)
+            self.b = torch.nn.Linear(2, 2, device="meta" if meta else "cpu")
+    ok = M()
+    ok.hf_device_map = {"a": 0, "b": 1}
+    assert_on_gpus(ok)
+    off = M()
+    off.hf_device_map = {"a": 0, "b": "cpu"}
+    with pytest.raises(ModelOffloadedError, match="OFFLOADED"):
+        assert_on_gpus(off)
+    with pytest.raises(ModelOffloadedError, match="b.weight"):
+        assert_on_gpus(M(meta=True))
+    assert_on_gpus(M())                          # no device map at all (single device / CPU): fine

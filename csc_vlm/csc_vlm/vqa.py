@@ -230,11 +230,12 @@ def load_vqa(spec: str, seed: int = 0, loader_kw=None) -> VQAData:
     return data
 
 
-def subset_items(data: VQAData, max_items: int, seed: int = 0) -> VQAData:
+def subset_items(data: VQAData, max_items: int, seed: int = 0, min_images: int = 2) -> VQAData:
     """A pilot-sized subset: images in a seeded random order, each with ALL of its items (every POPE
-    split / GQA question on it), until ``max_items`` items are covered. Whole images only, items stay
-    in data order. (POPE stores rows by split, so taking the first images in data order would keep a
-    single split.)"""
+    split / GQA question on it), until ``max_items`` items AND ``min_images`` images are covered (one
+    POPE image carries 18 items, and an eval/monitor split needs >= 2 images). Whole images only,
+    items stay in data order. (POPE stores rows by split, so taking the first images in data order
+    would keep a single split.)"""
     if not max_items or len(data) <= max_items:
         return data
     order = list(dict.fromkeys(data.image_ids))                      # unique images, first-seen order
@@ -244,7 +245,7 @@ def subset_items(data: VQAData, max_items: int, seed: int = 0) -> VQAData:
         n_of[k] = n_of.get(k, 0) + 1
     imgs, total = set(), 0
     for j in perm:
-        if total >= max_items:
+        if total >= max_items and len(imgs) >= min_images:
             break
         imgs.add(order[j])
         total += n_of[order[j]]

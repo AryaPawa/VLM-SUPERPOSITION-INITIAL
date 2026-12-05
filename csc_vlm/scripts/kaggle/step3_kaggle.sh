@@ -31,10 +31,10 @@ KEEPS_PILOT="1,0.0625"
 
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 
-# classify a failed log: 3 = non-finite (fp16 overflow), 4 = CUDA OOM, 1 = anything else
+# classify a failed log: 3 = non-finite (fp16 overflow), 4 = CUDA OOM or CPU offload, 1 = anything else
 why() {
   if grep -q "NON-FINITE\|\[FAIL\] logits_finite" "$1"; then return 3; fi
-  if grep -qi "out of memory\|OutOfMemoryError" "$1"; then return 4; fi
+  if grep -qi "out of memory\|OutOfMemoryError\|OFFLOADED" "$1"; then return 4; fi
   return 1
 }
 
@@ -48,7 +48,7 @@ vqa() {
   local LOGF=$L/${TAG}.log t0=$SECONDS
   say "start $TAG  gpu=$GPU dtype=$DTY ${MG}  log=$LOGF"
   ( export CUDA_VISIBLE_DEVICES=$GPU
-    python scripts/preflight.py --model "$MODEL" --dataset "$DS" --dtype "$DTY" $POS \
+    python scripts/preflight.py --model "$MODEL" --dataset "$DS" --dtype "$DTY" $POS $MG \
            --out "runs_preflight/${TAG}_vqa" &&
     python scripts/run_vqa_forward.py --model "$MODEL" --dataset "$DS" --keeps "$KEEPS" \
            --methods pool,drop_random --dtype "$DTY" $POS $EXTRA $MG --out "runs_vqa/$TAG" ) > "$LOGF" 2>&1

@@ -71,6 +71,24 @@ _IMG_TOKEN_ATTRS = ("image_token_id", "image_token_index", "img_context_token_id
 _IMG_TOKEN_STRS = ("<image>", "<|image_pad|>", "<IMG_CONTEXT>", "<image_soft_token>")
 
 
+class ModelOffloadedError(RuntimeError):
+    """device_map='auto' put part of the model on CPU/disk (it did not fit the visible GPUs)."""
+
+
+def assert_on_gpus(model, what: str = "model"):
+    """Fail loudly instead of running with CPU/disk-offloaded weights: offloaded parameters sit on the
+    'meta' device (M3's weight copy then crashes) and every forward pass becomes very slow."""
+    dm = getattr(model, "hf_device_map", None) or {}
+    off = sorted({str(v) for v in dm.values() if str(v) in ("cpu", "disk")})
+    meta = [n for n, p in model.named_parameters() if p.is_meta][:5]
+    if off or meta:
+        n_off = sum(1 for v in dm.values() if str(v) in ("cpu", "disk"))
+        raise ModelOffloadedError(
+            f"OFFLOADED: {what} does not fit the visible GPU(s) with device_map='auto' "
+            f"({n_off} modules on {'/'.join(off) or 'meta'}{', e.g. ' + ', '.join(meta) if meta else ''}). "
+            "Load it on one GPU (single_device) if it fits, or spread it over more GPUs (--multi-gpu).")
+
+
 def resolve_dtype(name: str, device: str) -> torch.dtype:
     """'auto': bf16 on GPUs with native bf16 (compute capability >= 8: A100, H100, L4, ...), fp16 on
     older GPUs (T4, V100), fp32 on CPU. Recent torch reports ``is_bf16_supported() == True`` on a T4
@@ -204,6 +222,8 @@ class VLMHandle:
                 break
         if mdl is None:
             raise RuntimeError(f"could not load {mid!r}:\n  " + "\n  ".join(tried))
+        if device.startswith("cuda"):
+            assert_on_gpus(mdl, mid)
         if not device.startswith("cuda"):
             mdl = mdl.to(device)
         h = cls(mdl, processor, read_layer_frac=read_layer_frac, query_layer=query_layer, name=mid,

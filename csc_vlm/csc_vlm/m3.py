@@ -201,6 +201,10 @@ def load_m3_weights_into(model, m3_id_or_dir: str, *, strict: bool = True, verbo
                 if k not in mapping:
                     continue
                 dst = targets[mapping[k]]
+                if dst.is_meta:
+                    raise RuntimeError(f"OFFLOADED: target parameter {mapping[k]} is on the meta device "
+                                       "(model partly offloaded by device_map='auto'); load on one GPU or "
+                                       "use --multi-gpu")
                 src = f.get_tensor(k)
                 canon = canonical_m3_key(k)
                 if tuple(src.shape) != tuple(dst.shape):
@@ -242,6 +246,9 @@ def load_m3_llava(m3_id: str = "mucai/llava-v1.5-7b-m3", base_id: str = "llava-h
         model = LlavaForConditionalGeneration.from_pretrained(base_id, dtype=dtype, **kw)
     except TypeError:
         model = LlavaForConditionalGeneration.from_pretrained(base_id, torch_dtype=dtype, **kw)
+    if kw.get("device_map") is not None:
+        from .vlm import assert_on_gpus
+        assert_on_gpus(model, f"{base_id} (skeleton for {m3_id})")   # before copying into meta tensors
     report = load_m3_weights_into(model, m3_id, strict=True, verbose=verbose)
     report["base_id"] = base_id
     model.eval()

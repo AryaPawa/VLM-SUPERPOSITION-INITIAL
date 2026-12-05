@@ -49,9 +49,9 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--grad", action="store_true", help="also check Stage-1 gradients")
     ap.add_argument("--multi-gpu", action="store_true",
-                    help="with --grad: spread the model over all GPUs (device_map=auto), as "
-                         "run_stage1.py --multi-gpu does. Without --grad the model is always "
-                         "loaded like run_stage0.py (device_map=auto).")
+                    help="spread the model over all visible GPUs (device_map=auto). Default: the whole "
+                         "model on one GPU, as run_vqa_forward.py / run_m3_contrast.py / run_attack.py "
+                         "load it (with 'auto' a 15 GB T4 offloads part of a 7B model to CPU).")
     ap.add_argument("--out", default="runs_preflight/default")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--positions", default="original", choices=["original", "contiguous"],
@@ -78,7 +78,7 @@ def main():
     print("[1] loading model ...")
     t0 = time.time()
     h = VLMHandle.from_pretrained(args.model, model_id=args.model_id, dtype=args.dtype,
-                                  device=args.device, single_device=args.grad and not args.multi_gpu,
+                                  device=args.device, single_device=not args.multi_gpu,
                                   positions=args.positions, pad_square=args.pad_square)
     report["info"]["model"] = h.describe()
     report["info"]["load_seconds"] = time.time() - t0
@@ -91,7 +91,8 @@ def main():
     beh = behaviour_for(args.dataset)
     from csc_vlm.vqa import YesNoVLM, is_vqa_spec, load_vqa, subset_items
     if is_vqa_spec(args.dataset):            # Step 2: per-item yes/no questions (POPE / GQA)
-        data = subset_items(load_vqa(args.dataset, seed=args.seed), max(4, args.n))
+        data = subset_items(load_vqa(args.dataset, seed=args.seed), max(4, args.n), seed=args.seed,
+                            min_images=3)
         labels = data.labels
         cfg = Stage0Config(model=args.model, dataset=args.dataset, n_eval=0, n_monitor=2)
         s0 = YesNoVLM(cfg, data, handle=h)
