@@ -173,3 +173,29 @@ def test_preflight_end_to_end_on_tiny_model(fake_hub, monkeypatch, tmp_path):
     assert set(by) == set(SPLITS)
     assert sum(int(v.split("n=")[1].rstrip(")")) for v in by.values()) == 36
     assert "accuracy_keep1" in rep["checks"] and "36 items" in rep["checks"]["accuracy_keep1"]["detail"]
+
+
+def _pr_svd(X):
+    """The original SVD definition (reference)."""
+    X = np.asarray(X, float)
+    if X.shape[0] < 2:
+        return 1.0
+    s = np.linalg.svd(X - X.mean(0, keepdims=True), compute_uv=False)
+    ev = s ** 2
+    return float(ev.sum() ** 2 / (ev ** 2).sum()) if ev.sum() > 0 else 1.0
+
+
+@pytest.mark.parametrize("shape", [(576, 64), (36, 256), (5, 3), (2, 10), (300, 300)])
+def test_participation_ratio_gram_equals_svd(shape):
+    """0009: PR from the Gram matrix (trace^2 / ||G||_F^2) == the SVD definition, numpy and torch (GPU path)."""
+    import torch
+    from csc_vlm.stage0 import participation_ratio, participation_ratio_torch
+    rng = np.random.default_rng(sum(shape))
+    k, d = shape
+    for X in (rng.standard_normal((k, d)) @ np.diag(np.linspace(0.05, 4, d)),       # anisotropic
+              rng.standard_normal((k, 3)) @ rng.standard_normal((3, d)) + 7.0,        # rank 3 + offset
+              np.ones((k, d))):                                                        # constant rows
+        ref = _pr_svd(X)
+        assert participation_ratio(X) == pytest.approx(ref, rel=1e-9, abs=1e-9)
+        assert participation_ratio_torch(torch.tensor(X, dtype=torch.float32)) == pytest.approx(ref, rel=1e-5, abs=1e-6)
+        assert participation_ratio_torch(torch.tensor(X, dtype=torch.float64)) == pytest.approx(ref, rel=1e-9, abs=1e-9)

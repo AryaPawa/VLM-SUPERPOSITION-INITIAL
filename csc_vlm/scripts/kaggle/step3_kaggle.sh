@@ -33,6 +33,20 @@ KEEPS_PILOT="1,0.0625"
 
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 
+# CPU threads per task: two lanes share the CPU (Kaggle: 4 vCPUs). Unbounded BLAS/torch threads in two
+# processes oversubscribe it, which made the per-item CPU work 10-20x slower in the first pilot.
+NCPU=$(nproc 2>/dev/null || echo 4)
+threads() {   # threads <gpu list>  -> exports *_NUM_THREADS (half the CPUs per single-GPU lane)
+  local n=$(( NCPU / 2 )); [[ "$1" == *,* ]] && n=$NCPU; [ $n -lt 1 ] && n=1
+  export OMP_NUM_THREADS=$n MKL_NUM_THREADS=$n OPENBLAS_NUM_THREADS=$n NUMEXPR_NUM_THREADS=$n
+}
+
+# a task whose result file exists is skipped (rerunning a mode resumes); FORCE=1 reruns everything
+done_already() {
+  if [ -f "$1" ] && [ "${FORCE:-0}" != "1" ]; then say "skip  $2 (already done: $1; FORCE=1 to redo)"; return 0; fi
+  return 1
+}
+
 # classify a failed log: 3 = non-finite (fp16 overflow), 4 = CUDA OOM or CPU offload, 1 = anything else
 why() {
   if grep -q "NON-FINITE\|\[FAIL\] logits_finite" "$1"; then return 3; fi
@@ -47,9 +61,10 @@ vqa() {
   [ "$MODEL" == "qwen-3b" ] && POS="--positions original"
   if [ "$PILOT" == "1" ]; then TAG="${TAG}_pilot"; KEEPS=$KEEPS_PILOT; EXTRA="--max-items 900 --n-monitor 360"; fi
   [ "$MULTI" == "1" ] && MG="--multi-gpu"
+  done_already "runs_vqa/$TAG/vqa_forward.json" "$TAG" && return 0
   local LOGF=$L/${TAG}.log t0=$SECONDS
   say "start $TAG  gpu=$GPU dtype=$DTY ${MG}  log=$LOGF"
-  ( export CUDA_VISIBLE_DEVICES=$GPU
+  ( export CUDA_VISIBLE_DEVICES=$GPU; threads "$GPU"
     python scripts/preflight.py --model "$MODEL" --dataset "$DS" --dtype "$DTY" $POS $MG \
            --out "runs_preflight/${TAG}_vqa" &&
     python scripts/run_vqa_forward.py --model "$MODEL" --dataset "$DS" --keeps "$KEEPS" \
@@ -68,8 +83,10 @@ vg() {
   local TAG="${MODEL}_vg" KEEPS=$KEEPS_FULL MG=""
   [ "$PILOT" == "1" ] && { TAG="${TAG}_pilot"; KEEPS=$KEEPS_PILOT; }
   [ "$MULTI" == "1" ] && MG="--multi-gpu"
+  done_already "runs_m3/$TAG/contrast_results.json" "$TAG" && return 0
   local LOGF=$L/${TAG}.log t0=$SECONDS
   say "start $TAG  gpu=$GPU dtype=$DTY ${MG}  log=$LOGF"
+  threads "$GPU"
   CUDA_VISIBLE_DEVICES=$GPU python scripts/run_m3_contrast.py --model "$MODEL" \
       --dataset cocoml:data/vg_inventory:bottle --keeps "$KEEPS" --methods pool,drop_random \
       --positions contiguous --dtype "$DTY" --block-proj 128 $MG --out "runs_m3/$TAG" > "$LOGF" 2>&1

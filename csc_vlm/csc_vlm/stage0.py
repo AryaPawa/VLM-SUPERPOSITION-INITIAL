@@ -118,14 +118,31 @@ def dprime(H, y, direction) -> float:
 
 
 def participation_ratio(X: np.ndarray) -> float:
+    """(sum lambda)^2 / sum lambda^2 of the centred rows' covariance spectrum. The eigenvalues are the
+    squared singular values of Xc, so with the small Gram matrix G (k x k or d x d):
+    sum lambda = trace(G), sum lambda^2 = ||G||_F^2 -- the same number as an SVD, without the SVD."""
     X = np.asarray(X, float)
     if X.shape[0] < 2:
         return 1.0
     Xc = X - X.mean(0, keepdims=True)
-    s = np.linalg.svd(Xc, compute_uv=False)
-    ev = s ** 2
-    tot = ev.sum()
-    return float(tot ** 2 / (ev ** 2).sum()) if tot > 0 else 1.0
+    G = Xc @ Xc.T if Xc.shape[0] <= Xc.shape[1] else Xc.T @ Xc
+    tot = float(np.trace(G))
+    den = float((G * G).sum())
+    return tot ** 2 / den if tot > 0 and den > 0 else 1.0
+
+
+def participation_ratio_torch(X) -> float:
+    """``participation_ratio`` on a torch tensor where it lives (GPU), in float64: per-item block
+    statistics no longer copy the carrier block to the CPU (that SVD dominated Kaggle run time)."""
+    import torch
+    if X.shape[0] < 2:
+        return 1.0
+    Xc = X.double()
+    Xc = Xc - Xc.mean(0, keepdim=True)
+    G = Xc @ Xc.T if Xc.shape[0] <= Xc.shape[1] else Xc.T @ Xc
+    tot = float(torch.trace(G))
+    den = float((G * G).sum())
+    return tot ** 2 / den if tot > 0 and den > 0 else 1.0
 
 
 d_eff = participation_ratio
@@ -366,24 +383,25 @@ class Stage0VLM:
                 n_car = int(plan.read_restrict.numel())
         # multi-GPU (device_map="auto"): plan tensors live on the EMBEDDING device, while the
         # read layer's hidden states live on that layer's device -> index on hs's device
-        blk = hs[rows.to(hs.device)].cpu().numpy().astype(np.float64)
-        last = hs[-1].cpu().numpy().astype(np.float64)
-        pr = participation_ratio(blk)
-        if blk.shape[0] >= 10:
-            nrm = np.linalg.norm(blk, axis=1)
-            cut = max(1, int(round(0.01 * blk.shape[0])))
-            pr_t = participation_ratio(blk[np.argsort(nrm)[:-cut]])
+        blk_t = hs[rows.to(hs.device)]                 # stays on the read layer's device
+        last = hs[-1].double().cpu().numpy()
+        pr = participation_ratio_torch(blk_t)
+        if blk_t.shape[0] >= 10:
+            nrm = blk_t.double().norm(dim=1)
+            cut = max(1, int(round(0.01 * blk_t.shape[0])))
+            pr_t = participation_ratio_torch(blk_t[torch.argsort(nrm)[:-cut]])
         else:
             pr_t = pr
+        span = blk_t.double().mean(0).cpu().numpy()
         mg = self.margin_of(o["logits"])
         if self.polarity_flipped:
             mg = -mg
         y = int(self.labels[int(i)])
-        rec = {"last": last, "span": blk.mean(0), "margin": mg, "correct": int((mg > 0) == (y == 1)),
+        rec = {"last": last, "span": span, "margin": mg, "correct": int((mg > 0) == (y == 1)),
                "y": y, "n_carriers": n_car, "actual_keep": n_car / max(1, n_vis),
                "seq_len": o["new_len"], "blk_pr": pr, "blk_pr_trim": pr_t}
         if keep_blk:
-            rec["_blk"] = blk
+            rec["_blk"] = blk_t.double().cpu().numpy()
         return rec
 
     def collect(self, split: str, method: str, keep: float) -> Dict:
